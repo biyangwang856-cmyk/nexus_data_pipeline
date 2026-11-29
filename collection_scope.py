@@ -2,7 +2,7 @@
 
 from task_plugins import registered
 
-BUILTIN_TASKS = ("insert_building_block", "phone_packaging", "put_the_cap_on_the_pen_new")
+BUILTIN_TASKS = ("insert_building_block", "phone_packaging", "put_the_cap_on_the_pen_new", "weigh_medicine_vial")
 CONTRACTS = registered()
 TASKS = list(BUILTIN_TASKS) + [task for task, info in CONTRACTS.items()
                              if task not in BUILTIN_TASKS and not info.get("dynamic")]

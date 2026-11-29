@@ -1,0 +1,8 @@
+{
+  "instructions": [
+    {
+      "instruction": "Open the METTLER TOLEDO XPR204E top door, pick up the medicine vial from the table, place it on the weighing pan, close the door and wait for a stable reading."
+    }
+  ],
+  "subtask_steps": []
+}

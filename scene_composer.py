@@ -50,6 +50,14 @@ def set_pose(prim, xyz, xyzw):
 def source_support(stage, metadata):
     # Original phone scene supplies its operative plane in the background.
     from pxr import UsdPhysics
+    if metadata["task_template"] == "weigh_medicine_vial":
+        path = "/World/Table"
+        prim = stage.GetPrimAtPath(path)
+        if not prim or not prim.HasAPI(UsdPhysics.CollisionAPI):
+            raise ValueError("Calibrated weighing scene lacks the collision table")
+        lower, upper = world_bounds(stage, path)
+        return {"prim": path, "instance": None, "asset_id": "chemlab_scene_table",
+                "bounds_xy_m": [lower[:2].tolist(), upper[:2].tolist()], "height_m": float(upper[2])}
     if metadata["task_template"] == "phone_packaging" and stage.GetPrimAtPath(SOURCE_PHONE_PLANE):
         path = SOURCE_PHONE_SUPPORT
         lower, upper = world_bounds(stage, path)
@@ -465,6 +473,8 @@ def add_distractor(stage, metadata, support, occupied, rng):
 def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=(), background=None,
                   support_asset=None, goal=None, container_selection=None):
     from pxr import UsdGeom, UsdLux
+    if task == "weigh_medicine_vial" and mode != "existing":
+        raise ValueError("Weighing requires the existing calibrated instrument scene")
     base_task = "phone_packaging" if container_selection is not None else task
     stage, metadata, task_info, profile = import_source(base_task, source_id, adapter, workspace)
     if UsdGeom.GetStageUpAxis(stage) != "Z" or abs(UsdGeom.GetStageMetersPerUnit(stage)-1.) > 1e-6:

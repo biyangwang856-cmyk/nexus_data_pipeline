@@ -33,12 +33,13 @@ def publish_index(records, matrix):
     finally:
         staged.unlink(missing_ok=True)
 
-def catalog():
+def catalog(asset_ids=None):
     sys.path.insert(0,str(ROOT))
     with (ROOT/'logs/asset-catalog-import.log').open('w') as log, contextlib.redirect_stdout(log):
         import GenieSimAssets as assets
     records=[]
     for key,item in sorted(assets.ASSETS_INDEX.items()):
+        if asset_ids is not None and key not in asset_ids:continue
         path=ROOT/'GenieSimAssets'/item['url']
         if not path.is_file(): continue
         desc=item.get('description',{})

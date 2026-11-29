@@ -33,6 +33,8 @@ class SkillFailure(RuntimeError):
     def __init__(self,kind,details):super().__init__(kind);self.kind=kind;self.details=details
 
 class SkillExecutor:
+    balance = None
+
     def __init__(self,robot,adapter,spec,ops,folder):
         self.robot,self.adapter,self.spec,self.ops,self.folder=robot,adapter,spec,ops,Path(folder)
         self.geometry=Geometry(robot,spec,ops,adapter);self.holding={};self.facts=set();self.started=time.monotonic()
@@ -46,6 +48,9 @@ class SkillExecutor:
         self.max_wall_seconds=int(adapter.config.get('execution_budgets',{}).get('max_episode_execution_wall_s',2100))
         (self.folder/'budget-profile.json').write_text(json.dumps({'max_episode_execution_wall_s':self.max_wall_seconds,'max_model_plans':3,'api_wall_time_budget_s':900},indent=2))
         self.contact_exclusions=set()
+        if spec['template']=='weigh_medicine_vial':
+            from balance_skills import BalanceSkills
+            self.balance=BalanceSkills(self)
         environment=spec.get('environment_collision_paths',[])
         if environment:
             robot.add_objs_to_obstacle(environment)
@@ -93,6 +98,7 @@ class SkillExecutor:
             'sim_time':float(stamp) if isinstance(stamp,(int,float)) and np.isfinite(stamp) else None}
 
     def grasp(self,p):
+        if self.balance:return self.balance.grasp_vial(p)
         obj,arm=p['object'],self.arm(p['role']);profile=p['grasp_profile']
         options={'annotated_topdown':{},'release_compatible':{'goal_topdown':True,'goal_lookahead':bool(self.adapter.config.get('shape_grasp_lookahead',False))},'topdown_box':{'axis':2},'pen_barrel':{'offset':[.025,0,0]},'cap_body':{'offset':[-.004,0,0]}}[profile]
         if obj in self.spec.get('grasp_axes', {}):
@@ -938,6 +944,7 @@ class SkillExecutor:
 
     def move_held(self,p):
         if self.holding.get(p['role'])!=p['object']:raise SkillFailure('not_held',p)
+        if self.balance:return self.balance.move_to_pan(p)
         if p['target'].startswith('packing_') and p['target'].endswith('_contact'):
             self.align_packaging(p);return
         geometry={}
@@ -1289,6 +1296,7 @@ class SkillExecutor:
             if check_release is not None:
                 check_release(self,p)
         if self.holding.get(p['role'])!=p['object']:raise SkillFailure('not_held',p)
+        if self.balance:return self.balance.release_vial(p)
         arm=self.arm(p['role'])
         release_override={}
         separation_check=None
@@ -1421,6 +1429,7 @@ class SkillExecutor:
         raise SkillFailure('retreat_failed', {'role': role})
 
     def retreat(self,p):
+        if self.balance:return self.balance.withdraw(p)
         role=p['role']
         if role in self.holding:raise SkillFailure('hand_not_empty',p)
         arm=self.arm(role)
@@ -1698,6 +1707,10 @@ class SkillExecutor:
 
     def verify_task(self,p):
         if self.holding:raise SkillFailure('objects_still_held',self.holding)
+        if self.balance:
+            self.balance.verify()
+            self.event('independent_task_verdict',passed=True,task_id=self.spec['task_id'])
+            return True
         name=self.spec['template'];b=self.spec['bindings'];ok=False
         if name=='phone_packaging':
             indices=range(1, 2*len(self.spec['manipulated_objects']), 2)
@@ -1731,6 +1744,9 @@ class SkillExecutor:
         self.event('independent_task_verdict',passed=bool(ok),task_id=self.spec['task_id'])
         if not ok:raise SkillFailure('physical_task_incomplete',{'task_id':self.spec['task_id']})
         return True
+
+    def slide_balance_door(self,p):
+        return self.balance.slide_balance_door(p)
 
     def execute(self,plan):
         validate_plan(plan,self.spec,self.adapter,held=self.holding,achieved=self.facts)
@@ -1830,6 +1846,9 @@ def run_structured(robot,ops,request,*,before_plan=None):
                 executor.event('infrastructure_terminated',reason='physical_observation_unavailable',details=exc.details)
                 return False
             executor.restore_contact_planning()
+            if isinstance(exc,SkillFailure) and exc.kind=='xpr_no_pick_to_pan_candidate':
+                executor.event('motion_preflight_terminated',reason=exc.kind,details=exc.details)
+                return False
             if isinstance(exc,SkillFailure) and exc.kind in {
                     'failed_passage_evidence_after_containment', 'shape_transport_grasp_slipped',
                     'cap_preinsert_recovery_exhausted', 'payload_not_cleared_during_release',

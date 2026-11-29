@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image,ImageDraw
 
 
-def hardpoint(run):
+def hardpoint(run, frames=None):
     source=json.loads((run/'source/request.json').read_text())
     if source['task_id']=='place_in_container':
         events=[json.loads(line) for line in (run/'evidence/skill-execution.jsonl').read_text().splitlines()]
@@ -36,15 +36,37 @@ def hardpoint(run):
         if seating is None:raise ValueError('No measured cap seating event')
         return 'cap-seat',seating['snapshot']['sim_time'],{'official_snap_model':True,
             'measured_insertion_depth_m':seating['measured_insertion_depth_m']}
+    if source['task_id']=='weigh_medicine_vial':
+        from audit_task_geometry import pose
+
+        verdict=json.loads((run/'evidence/balance-verdict.json').read_text())
+        if not verdict['passed']:
+            raise ValueError('No verified weighing result')
+        if frames is None:
+            acceptance=json.loads((run/'acceptance.json').read_text())
+            frames=json.loads((Path(acceptance['raw_directory'])/'state.json').read_text())['frames']
+        vial=np.asarray([pose(frame,'medicine_vial') for frame in frames])
+        pan=np.asarray(verdict['pan_position_m'])
+        radial_error=np.linalg.norm(vial[:,:2,3]-pan[:2],axis=1)
+        vertical_error=np.abs(vial[:,2,3]-pan[2]-.0295)
+        on_pan=(radial_error<=.039) & (vertical_error<.002) & (vial[:,2,2]>np.cos(np.deg2rad(3)))
+        first=next((int(index) for index in np.flatnonzero(on_pan)
+                    if index+6<=len(frames) and on_pan[index:index+6].all()),None)
+        if first is None:
+            raise ValueError('No continuous recorded placement on the pan')
+        return 'vial-release',frames[first]['time_stamp'],{
+            'first_stable_pan_frame':first, 'mean_mass_g':float(np.mean(verdict['mass_g'])),
+            'final_door_m':verdict['final_door_m']}
     raise ValueError('No hardpoint review is defined for the task')
 
 def review(run,subdir=None):
     run=Path(run);aligned=run/'evidence/aligned-archive.json'
     raw=Path(json.loads(aligned.read_text())['aligned_recording']) if aligned.exists() else run/'raw'
     frames=json.loads((raw/'state.json').read_text())['frames']
-    times=np.asarray([f['time_stamp'] for f in frames]);kind,event_time,evidence=hardpoint(run)
+    times=np.asarray([f['time_stamp'] for f in frames]);kind,event_time,evidence=hardpoint(run,frames)
     if not times[0]<=event_time<=times[-1]:raise ValueError('Physical event outside the recorded camera clock')
-    requested=[event_time-.35,event_time-.10,event_time+.05,event_time+.20,event_time+.40,float(times[-1])]
+    offsets=(-.18,.05,.55,1.25,2.50) if kind=='vial-release' else (-.35,-.10,.05,.20,.40)
+    requested=[*(event_time+delta for delta in offsets),float(times[-1])]
     indexes=[int(np.argmin(abs(times-t))) for t in requested]
     info=json.loads((raw/'recording_info.json').read_text());output=run/'review'
     if subdir:

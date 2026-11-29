@@ -47,6 +47,8 @@ class QwenAPI:
             schema['tasks'][0].pop('scene_quotas')
         prompt=('Convert the user instruction into JSON following this example structure. Select ONLY registered tasks whose actual objective matches the request. '
             'Never substitute a vaguely similar task or silently omit an unsupported task, requested object property, or unavailable robot capability. '
+            'When a task lists available_scene_variants, these are alternative fixtures, and one matching variant is sufficient. '
+            'A request may state the desired result without spelling out prerequisites of that variant, such as opening a door before picking up the object. Apply the registered workflow if the user does not explicitly forbid it. '
             'If ANY required operation is outside this existing-asset/task catalog, return '
             '{"status":"unsupported","reason":"...","missing_assets":[],"missing_skills":[],"missing_robot_capabilities":[]}. '
             'Preserve the robot and explicit task requirements. Do not invent coordinates or IDs. Return all requested tasks. '

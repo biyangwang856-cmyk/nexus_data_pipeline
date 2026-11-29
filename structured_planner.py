@@ -12,7 +12,7 @@ class PlannerBudgetExceeded(RuntimeError):
 class StructuredPlanner:
     def __init__(self,adapter,spec,folder,instruction):
         self.adapter,self.spec,self.folder,self.instruction=adapter,spec,folder,instruction
-        self.api=QwenAPI();self.calls=0;self.max_calls=3;self.max_total_tokens=22000;self.tokens=0;self.started=time.monotonic()
+        self.api=None;self.calls=0;self.max_calls=3;self.max_total_tokens=22000;self.tokens=0;self.started=time.monotonic()
         self.prepared_used=False;self.planning_elapsed_s=0.
 
     def plan(self,state,*,failure=None):
@@ -33,6 +33,7 @@ class StructuredPlanner:
         if self.planning_elapsed_s>900:raise PlannerBudgetExceeded('cumulative_api_wall_time')
         self.calls+=1
         reference={
+            'weigh_medicine_vial':'Use operator for every operation. Start with slide_balance_door for object balance, mode open. Grasp medicine_vial with grasp_profile medicine_vial, move_held to balance_pan, release gently, retreat empty hand, slide_balance_door for balance in close mode, then verify_task. Make no other motions or verification calls. During recovery, resume after the last achieved operation; if the door is already open, there is no need to open it again.',
             'insert_building_block':'Grasp the workpiece, move through geometry targets shape_approach, shape_entry_high, shape_entry, align_precision at shape_entry, release gently, retreat empty hand, wait for stability, verify_task. A precise pose alone is not insertion success.',
             'phone_packaging':'Pack phone, inner insert, then lid. For each object grasp, use its packing_i_approach then packing_i_contact targets, release, retreat, wait, verify_relation packing_stage_i. End with verify_task.',
             'put_the_cap_on_the_pen_new':'Use operator for pen and assistant for cap. Grasp both, present pen, move_held cap to cap_preinsert, MUST align_precision at cap_preinsert, then insert_axial using cap_insert_axis, verify_relation cap_seated, release cap while retaining pen, retreat assistant, sync_assembly_proxy on pen+cap, return pen to pen_return, release pen, retreat operator, wait, verify_task.'
@@ -44,9 +45,11 @@ class StructuredPlanner:
         first=self.spec['manipulated_objects'][0];role=next(iter(self.spec['role_bindings']))
         example={'version':1,'robot_id':self.adapter.robot_id,'task_id':self.spec['task_id'],'scene_id':self.spec['scene_id'],
             'role_bindings':self.spec['role_bindings'],'steps':[{'id':'s01','skill':'grasp','parameters':{'object':first,'role':role,'grasp_profile':self.spec['grasp_profiles'][first][0]}}]}
-        context={'robot_capabilities':self.adapter.describe(),'task':self.spec,'skill_registry':SKILLS,
+        available_skills={name:skill for name,skill in SKILLS.items()
+                          if name!='slide_balance_door' or self.spec['template']=='weigh_medicine_vial'}
+        context={'robot_capabilities':self.adapter.describe(),'task':self.spec,'skill_registry':available_skills,
             'current_measured_state':state,'failure':failure,'reference_strategy':reference,'output_example':example,
-            'parameter_enums':{'role':list(self.spec['role_bindings']),'target':self.spec['targets'],'relation':self.spec['relations'],'mode':['native','gentle']}}
+            'parameter_enums':{'role':list(self.spec['role_bindings']),'target':self.spec['targets'],'relation':self.spec['relations'],'mode':['native','gentle'],'slide_balance_door.mode':['open','close']}}
         if self.spec['template']=='put_the_cap_on_the_pen_new':
             pen=self.spec['bindings']['pen'];cap=self.spec['bindings']['cap']
             context['required_parameter_values']={
@@ -61,6 +64,22 @@ class StructuredPlanner:
                 'previously_released_objects':[obj for obj in self.spec['manipulated_objects'] if 'released:'+obj in facts],
                 'verified_relations':sorted(f.removeprefix('relation:') for f in facts if f.startswith('relation:')),
                 'instruction':'Start from currently_held and verified_relations. If a held-object motion failed, keep using that held object from its measured pose. Never start by grasping it again. Resume from the failed step or a feasible alternative. Preserve relations already verified unless the failure specifically invalidated one.'}
+            if self.spec['template']=='weigh_medicine_vial' and 'released:medicine_vial' in facts:
+                remaining = []
+                if 'balance_withdrawn' not in facts:
+                    remaining.append('Retreat the empty operator hand.')
+                if 'door:close' not in facts:
+                    remaining.append('Close the balance door using slide_balance_door.')
+                context['reference_strategy'] = ' '.join([
+                    'The medicine_vial is on the pan. Preserve it there. Omit opening, grasping, moving and releasing.',
+                    *remaining, 'Finish with verify_task.',
+                ])
+            elif self.spec['template']=='weigh_medicine_vial' and holding and 'door:open' in facts:
+                first = ('The held medicine_vial is already at balance_pan. Release it gently.'
+                         if 'target:balance_pan' in facts else
+                         'Start with move_held for the currently held medicine_vial to balance_pan, then release it gently.')
+                context['reference_strategy']=(first+' Then retreat, close balance, wait_stable, and verify_task.'
+                    ' The door is already open and the hand is occupied. Omit open-door and grasp operations.')
             if self.spec['template'] == 'phone_packaging':
                 packed = completed_packing_objects(self.spec, facts)
                 remaining = [{'object': obj, 'approach': f'packing_{index}_approach',
@@ -111,6 +130,7 @@ class StructuredPlanner:
             'scope':'Plan only this assigned episode. Other requested tasks, scenes and quotas are handled by separate orchestrator assignments; they are not missing requirements of this episode.'}
         api_started=time.monotonic()
         try:
+            if self.api is None:self.api=QwenAPI()
             result,receipt=self.api.request('chat/completions',{'model':'qwen-plus','messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps(assignment,ensure_ascii=False)}],
                 'response_format':{'type':'json_object'},'temperature':0.,'max_tokens':6500,'enable_thinking':False})
         finally:self.planning_elapsed_s+=time.monotonic()-api_started
