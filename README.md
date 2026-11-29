@@ -8,6 +8,7 @@
 | --- | --- |
 | 下载资产、采集镜像、原始回合、训练集，排查下载或构建问题 | [下载与排错](docs/downloads.md) |
 | 接入平台，提交自然语言作业，轮询进度和数据位置 | [平台接口、示例与扩展协议](docs/platform.md) |
+| 为 G2 右臂配置分析天平和药瓶的仿真称重 | [ChemLab 称重任务](docs/chemlab-weighing.md) |
 | 改变机器人、技能、规划、采集判据或重现某条轨迹 | [采集运行手册](PIPELINE.md) |
 | 查阅来源、验收数字、外部依赖版本 | [版本清单](release/reference.json) · [第三方来源](release/NOTICES.md) |
 

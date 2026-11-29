@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from collection_scope import TASKS, SCENES
 from manage_runtime_inputs import prepare, ROOT
 from verify_download import records, verify_files
 
@@ -13,8 +12,9 @@ from verify_download import records, verify_files
 class ReleaseTests(unittest.TestCase):
     def test_scene_and_input_fingerprints(self):
         self.assertEqual(prepare(), {})
-        for task in TASKS:
-            for scene in SCENES:
+        reference = json.loads((ROOT / "release/reference.json").read_bytes())
+        for task, group in reference["groups"].items():
+            for scene in group["scenes"]:
                 path = ROOT / "tasks" / ("g2crsb90d_finemanip_" + task) / scene
                 metadata = json.loads((path / "scene_info.json").read_bytes())
                 self.assertEqual((metadata["task_template"], metadata["scene_id"]), (task, scene))

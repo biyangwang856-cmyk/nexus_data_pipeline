@@ -237,6 +237,7 @@ def audit(run):
     if request.get('execution_mode')=='structured':
         modules=[e for e in events if e['phase']=='skill_modules_loaded']
         names=['robot_adapters','skill_registry','task_geometry','skill_executor','structured_planner','qwen_backend']
+        if request.get('task_id')=='weigh_medicine_vial':names.append('balance_skills')
         names.extend(name for name in ['skill_recovery','goal_composition','skill_capabilities','hinge_fixture']
                      if name+'.py' in expected)
         checks['executed_archived_skill_modules']=bool(modules) and all(
@@ -249,7 +250,8 @@ def audit(run):
     scene=json.loads(task_scene.read_text());target=scene['official_instruction'].get('target') or {}
     required_picks={'insert_building_block':{target.get('id1')},
         'phone_packaging':{'benchmark_phone_000','benchmark_packaging_box_000','benchmark_packaging_box_002'},
-        'put_the_cap_on_the_pen_new':{target.get('id1'),target.get('id2')}}.get(task_name,set())
+        'put_the_cap_on_the_pen_new':{target.get('id1'),target.get('id2')},
+        'weigh_medicine_vial':{'medicine_vial'}}.get(task_name,set())
     plugin=(run/'source'/('task-contract-'+task_name+'.py')).is_file()
     if plugin:
         spec_path=run/'evidence/task-spec.json'
@@ -284,6 +286,9 @@ def audit(run):
         finals=[e for e in events if e['phase']=='pen_final_gate']
         checks['task_physical_gates']=required_picks<=successful_picks and bool(connections and finals and finals[-1].get('on_table')
             and any(finals[-1].get('snapshot',{}).get('joint_enabled',{}).values()))
+    elif task_name=='weigh_medicine_vial':
+        finals=[e for e in events if e['phase']=='balance_verdict']
+        checks['task_physical_gates']=required_picks<=successful_picks and bool(finals and finals[-1].get('passed') is True)
     else:checks['task_physical_gates']=plugin and checks['physical_lift_evidence']
     if checks['task_success']:
         from audit_task_geometry import audit as audit_geometry

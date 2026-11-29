@@ -3,7 +3,7 @@ import argparse,json,time,uuid
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
-from asset_retrieval import load_index
+from asset_retrieval import load_index, catalog
 from container_goal import TASK_ID as CONTAINER_TASK, asset_gap, validate_goal
 from robot_adapters import ROOT,load_robot,UnsupportedRequest
 from task_geometry import task_spec
@@ -45,6 +45,21 @@ def prepare_scene_plan(adapter,spec,scene,folder,instruction):
 def retrieval(api,queries,specs):
     """Rank local USD assets, then enforce each official scene's assembly bindings."""
     records,matrix=load_index()
+    required={spec['objects'][name]['asset_id'] for spec in specs
+              for name in set(spec['manipulated_objects']) | set(spec['bindings'].values())}
+    new_ids=required-{record['asset_id'] for record in records}
+    asset_receipt=None
+    if new_ids:
+        additions=catalog(new_ids)
+        if additions:
+            added,asset_receipt=api.embed([record['text'] for record in additions])
+            added=np.asarray(added,dtype=matrix.dtype)
+            if added.shape!=(len(additions),matrix.shape[1]) or not np.isfinite(added).all():
+                raise ValueError('Invalid newly registered asset embeddings')
+            norms=np.linalg.norm(added,axis=1,keepdims=True)
+            if np.any(norms==0):raise ValueError('Empty newly registered asset embedding')
+            matrix=np.concatenate([matrix,added/norms],axis=0)
+            records=[*records,*additions]
     by_id={item['asset_id']:i for i,item in enumerate(records)}
     selected={}
     missing=set()
@@ -82,7 +97,8 @@ def retrieval(api,queries,specs):
             'candidates':[{'asset_id':records[i]['asset_id'],'similarity':float(row[i])} for i in ranked[:10]],
             'bound_asset_ranking':{asset_id:{'rank':int(ranks[by_id[asset_id]]),'similarity':float(row[by_id[asset_id]])}
                                    for asset_id in bound_ids}})
-    return {'model':'text-embedding-v4','receipt':receipt,'queries':results,'scene_constrained_selection':selected,
+    return {'model':'text-embedding-v4','receipt':receipt,'new_asset_embedding_receipt':asset_receipt,
+        'queries':results,'scene_constrained_selection':selected,
         'policy':'Semantic ranking locates candidates. Official asset bindings and geometry constrain the plan; reachability and collision are verified at execution.'}
 
 def main():
@@ -178,7 +194,7 @@ def main():
             from trajectory_diversity import episode_quotas
             quotas=episode_quotas(scene_ids,total_episodes=totals,per_scene=quota_override,
                                   requested_scene_count=scene_options['scene_count'] if scene_options else len(a.scenes))
-        elif name==CONTAINER_TASK:
+        elif name in (CONTAINER_TASK,'weigh_medicine_vial'):
             quotas=[{'scene_id':s,'successes':quota_override or 1} for s in scene_ids]
         else:
             quotas=[{'scene_id':s,'successes':quota_override or

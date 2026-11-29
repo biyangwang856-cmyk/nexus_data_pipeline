@@ -2,6 +2,11 @@
 from robot_adapters import UnsupportedRequest
 
 SKILLS={
+ 'slide_balance_door':{'parameters':['object','role','mode'],'requires':['friction_grasp','curobo'],
+   'precondition':'empty arm, registered balance, mode open before loading or close after withdrawing',
+   'success':'measured displacement of the passive draft-shield door',
+   'failures':['balance_door_did_not_move','balance_contact_motion_failed'],
+   'recovery':['replan_remaining_steps']},
  'grasp':{'parameters':['object','role','grasp_profile'],'requires':['friction_grasp','curobo'],
    'precondition':'role is empty; object exists and has compatible grasp geometry',
    'success':'measured physical lift and native grasp completion',
@@ -78,6 +83,7 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
     holding=dict(held or {});known=set(spec['objects']);seen=set();facts=set(achieved)
     packed=completed_packing_objects(spec,facts)
     cap_task=spec['template']=='put_the_cap_on_the_pen_new'
+    weighing=spec['template']=='weigh_medicine_vial'
     packing_relations = {}
     if spec['template'] == 'phone_packaging':
         packing_relations = {f'packing_stage_{index}': obj for index, obj in enumerate(spec['manipulated_objects'])}
@@ -96,7 +102,18 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
         if 'target' in params and spec['target_objects'].get(params['target'])!=obj:raise ValueError('Geometry target bound to a different object')
         if 'target' in params and 'skill_targets' in spec and params['target'] not in spec['skill_targets'].get(skill,[]):
             raise UnsupportedRequest('Skill has no implementation for this target',missing_skills=[skill+':'+params['target']])
-        if skill=='grasp':
+        if skill=='slide_balance_door':
+            if not weighing or obj!='balance' or role in holding or params['mode'] not in ['open','close']:
+                raise ValueError('Invalid balance door skill')
+            if params['mode']=='close' and 'balance_withdrawn' not in facts:
+                raise ValueError('Withdraw the empty gripper before closing the balance')
+            if params['mode']=='open' and 'released:medicine_vial' in facts:
+                raise ValueError('Keep the vial on the pan and only finish the remaining weighing operations')
+            facts.add('door:'+params['mode'])
+        elif skill=='grasp':
+            if weighing and 'door:open' not in facts:raise ValueError('Open the balance before grasping the medicine vial')
+            if weighing and 'released:medicine_vial' in facts:
+                raise ValueError('The medicine vial has already been placed on the pan')
             if obj in packed:
                 raise ValueError('Recovery tries to regrasp a physically verified packing component: '+obj)
             if spec.get('goal') and obj in spec['manipulated_objects']:
@@ -131,6 +148,7 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
         elif skill=='release':
             if holding.get(role)!=obj:raise ValueError('Release requires held object')
             if params['mode'] not in ['native','gentle']:raise ValueError('Unknown release mode')
+            if weighing and 'target:balance_pan' not in facts:raise ValueError('Place the vial before releasing')
             required_mode = spec.get('release_modes', {}).get(obj)
             if required_mode and params['mode'] != required_mode:
                 raise ValueError(f'Release of {obj} requires mode {required_mode}')
@@ -145,6 +163,9 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
             holding.pop(role);facts.add('released:'+obj)
         elif skill=='retreat':
             if role in holding:raise ValueError('Retreat skill expects an empty arm')
+            if weighing:
+                if 'released:medicine_vial' not in facts:raise ValueError('Withdraw after releasing the medicine vial')
+                facts.add('balance_withdrawn')
             if cap_task and 'relation:cap_seated' in facts:
                 complete='cap_'+role+'_retreated'
                 if complete in facts:raise ValueError('The role has already withdrawn. Omit that retreat: '+role)
@@ -177,6 +198,7 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
             facts.add('assembly_proxy_synced')
         elif skill=='verify_task':
             if step is not steps[-1] or holding:raise ValueError('Task verification must finish the plan with released arms')
+            if weighing and 'door:close' not in facts:raise ValueError('Close the balance before measuring')
             if cap_task and 'cap_pen_stable' not in facts:
                 raise ValueError('The cap task needs an explicit pen stability check after both arms withdraw')
     if steps[-1]['skill']!='verify_task':raise ValueError('Plan lacks final independent task verification')

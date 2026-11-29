@@ -14,8 +14,11 @@ def write(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_suffix(path.suffix+'.tmp');temp.write_text(json.dumps(value,ensure_ascii=False,indent=2));os.replace(temp,path)
 
-def hashes(robot_id='g2crsb90d',plan_digest=None,slot='primary'):
-    result={f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in FILES}
+def hashes(robot_id='g2crsb90d',plan_digest=None,slot='primary',task_template=None):
+    files = [*FILES]
+    if task_template == 'weigh_medicine_vial':
+        files.extend(('balance_skills.py','xpr_path_planner.py'))
+    result={f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
     result['execution-profile.json']=hashlib.sha256(json.dumps(execution_profile(slot=slot),sort_keys=True,indent=2).encode()).hexdigest()
     result['insertion-certificate.json']=hashlib.sha256((ROOT/'output/insertion-certificate.json').read_bytes()).hexdigest()
     result['insertion-target.json']=hashlib.sha256((ROOT/'output/insertion_target_v2.json').read_bytes()).hexdigest()
@@ -196,7 +199,9 @@ def main():
                 if a.scenes and scene not in a.scenes:continue
                 while job['success_counts'][task][scene]<goal:
                     prepared=job.get('prepared_skill_plans',{}).get(task,{}).get(scene)
-                    source=recipe_sources(json.loads((a.source_run/'launch.json').read_text())) if a.source_run else hashes(job.get('robot_id','g2crsb90d'),prepared['plan_sha256'] if prepared else None,a.slot)
+                    source=recipe_sources(json.loads((a.source_run/'launch.json').read_text())) if a.source_run else hashes(
+                        job.get('robot_id','g2crsb90d'),prepared['plan_sha256'] if prepared else None,a.slot,
+                        job['task_bindings'][task]['template'])
                     if a.source_run and source['initial_plan_sha256']!=(prepared['plan_sha256'] if prepared else None):raise ValueError('Frozen recipe plan mismatch')
                     certified=verified_recipe(jobdir,task,scene,source)
                     all_previous=[x for x in job['attempts'] if x['task']==task and x['scene']==scene]

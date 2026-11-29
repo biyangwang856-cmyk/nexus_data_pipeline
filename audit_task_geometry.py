@@ -142,6 +142,13 @@ def audit(run,raw,frames):
             checks['requested_objects_preserved']=all(
                 value['position_m']<.004 and value['rotation_rad']<.05 for value in displaced.values())
             metrics['preserved_object_change']=displaced
+    elif name=='weigh_medicine_vial':
+        points=np.asarray([np.linalg.inv(pose(frame,'balance'))@pose(frame,'medicine_vial') for frame in tail])
+        pan=np.asarray(scene['balance']['pan_local_m'])
+        checks['vial_upright_and_on_pan']=len(tail)>=10 and bool(np.all(points[:,2,2]>np.cos(np.deg2rad(3)))
+            and np.all(np.linalg.norm(points[:,:2,3]-pan[:2],axis=1)<=.039)
+            and np.all(np.abs(points[:,2,3]-pan[2]-.0295)<.007))
+        checks['vial_stable']=len(tail)>=10 and bool(np.max(np.linalg.norm(points[:,:3,3]-points[-1,:3,3],axis=1))<.003)
     else:
         from task_plugins import load, source_file
         plugin=source_file(name,run/'source')

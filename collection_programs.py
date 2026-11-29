@@ -700,6 +700,7 @@ def execute_task(robot):
             names=['robot_adapters','skill_registry','task_geometry','skill_executor','structured_planner','qwen_backend']
             names.extend(name for name in ['skill_recovery','goal_composition','skill_capabilities','hinge_fixture','rotation_probe']
                          if name in sys.modules and (request_path.parent/(name+'.py')).exists())
+            if task=='weigh_medicine_vial':names.append('balance_skills')
             for name in names:
                 module=sys.modules[name];path=Path(module.__file__)
                 modules[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -722,4 +723,5 @@ def execute_task(robot):
                     return execute_probe(robot,sys.modules[__name__],request)
                 return run_structured(robot,sys.modules[__name__],request)
             finally:client.playback=original_playback
+    if task=='weigh_medicine_vial':raise RuntimeError('ChemLab weighing requires structured execution')
     return {'phone_packaging':phone,'insert_building_block':block,'put_the_cap_on_the_pen_new':pen}[task](robot)

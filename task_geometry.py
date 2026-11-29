@@ -40,6 +40,14 @@ def task_spec(scene,robot_id):
             grasp_profiles={obj:['release_compatible']},targets=['shape_approach','shape_entry_high','shape_entry'],
             relations=['correct_hole_and_stable'],target_objects={k:obj for k in ['shape_approach','shape_entry_high','shape_entry']},
             bindings={'workpiece':obj,'receiver':box},required_capabilities=['friction_grasp','angular_parallel_gripper','curobo'])
+    elif name=='weigh_medicine_vial':
+        spec.update(role_bindings={'operator':'right'}, manipulated_objects=['medicine_vial'],
+            grasp_profiles={'medicine_vial':['medicine_vial']}, targets=['balance_pan'],
+            target_objects={'balance_pan':'medicine_vial'}, release_modes={'medicine_vial':'gentle'},
+            skill_targets={'move_held':['balance_pan']},
+            bindings={'workpiece':'medicine_vial','receiver':'balance'}, balance=scene['balance'],
+            environment_collision_paths=['/World/Table'],
+            required_capabilities=['friction_grasp','angular_parallel_gripper','curobo'])
     elif name=='phone_packaging':
         objects=['benchmark_phone_000','benchmark_packaging_box_000','benchmark_packaging_box_002']
         targets={f'packing_{i}_{phase}':obj for i,obj in enumerate(objects) for phase in ['approach','contact']}

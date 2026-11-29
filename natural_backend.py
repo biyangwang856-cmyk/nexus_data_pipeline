@@ -8,6 +8,11 @@ from lerobot_layout import DATASET_FORMAT
 from qwen_backend import QwenAPI
 from scene_contract import count, scene_request
 
+BALANCE_TASK = 'weigh_medicine_vial'
+BALANCE_MODELS = {
+    '0': re.compile(r'(?<![A-Za-z0-9])XPR\s*204E(?![A-Za-z0-9])', re.IGNORECASE),
+    '1': re.compile(r'(?<![A-Za-z0-9])PX\s*224\s*/?\s*E(?![A-Za-z0-9])', re.IGNORECASE),
+}
 _CHINESE_COUNTS = dict(zip('一二三四五六七八九', range(1, 10)))
 _CHINESE_COUNTS.update({'两':2, '十':10, '十一':11, '十二':12})
 _ENGLISH_COUNTS = dict(zip('one two three four five six seven eight nine ten eleven twelve'.split(), range(1, 13)))
@@ -142,6 +147,7 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
         from skill_onboarding import prepare
         return prepare(skill_goal,robot_id,execute=execute,on_prepared=on_prepared,instruction=instruction)
     if set(scenes)-set(SCENES):raise UnsupportedRequest('Requested scene not registered',missing_assets=sorted(set(scenes)-set(SCENES)))
+    balance_scenes = [scene for scene, model in BALANCE_MODELS.items() if model.search(instruction)]
     available_tasks=set(TASKS)|set(DYNAMIC_TASKS)
     if task_ids is not None and (not task_ids or set(task_ids)-available_tasks):
         raise UnsupportedRequest('Explicit task IDs are not registered',missing_skills=sorted(set(task_ids or [])-available_tasks))
@@ -151,11 +157,15 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
         json.loads((ROOT/'tasks'/(adapter.config['scene_task_prefix']+name)/'0/scene_info.json').read_text(encoding='utf-8'))['official_instruction']['instruction']}
         for name in TASKS]
     for item in catalog:
+        if item['task_id']==BALANCE_TASK:
+            item['description']='Pick a medicine vial, place it on the analytical balance pan, close the draft shield and weigh it.'
+            item['available_scene_variants']={'0':'METTLER TOLEDO XPR204E','1':'OHAUS PX224/E'}
         official=ROOT/'official-task-scenes'/item['task_id']
         candidates={path.parent.name for path in official.glob('*/scene.usda') if path.parent.name.isdecimal()}
         item['existing_scene_candidates']=sorted(set(SCENES) | candidates)
     if scene_options is not None:
         scene_options=scene_request(scene_options)
+    requested_scene_options=scene_options
     scene_count=requested_distinct_scene_count(instruction)
     explicit_trajectory=resolve_trajectory_request(trajectory_options,instruction=instruction,
                                                    distinct_scene_count=scene_count)
@@ -173,7 +183,8 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
         plan,proposed,intent_receipts=resolve_intent(api,instruction,catalog,adapter.describe(),
                                                     scene_options,successes_per_scene)
         explicit_container = task_ids == [CONTAINER_TASK]
-        probe_container = not task_ids and (plan.get('status')=='unsupported' or len(plan.get('tasks', []))==1)
+        weighing = any(entry.get('task_id')==BALANCE_TASK for entry in plan.get('tasks',[]))
+        probe_container = not task_ids and not weighing and (plan.get('status')=='unsupported' or len(plan.get('tasks', []))==1)
         if explicit_container or probe_container:
             from container_goal import matches_phone_packaging, resolve_goal, skill_requirements
             candidate, receipt = resolve_goal(api, instruction, adapter, scene_options, successes_per_scene)
@@ -244,6 +255,18 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
             if key in plan['scene_request'] and key in scene_options and proposed[key]!=scene_options[key]:
                 raise ValueError(f"Scene request conflicts with instruction: {key}")
     scene_options=scene_options or proposed
+    if list(task_ids)==[BALANCE_TASK] and balance_scenes and explicit_trajectory['duplicate_policy']!='replay':
+        requested_ids=(requested_scene_options or {}).get('scene_ids',scenes)
+        if set(balance_scenes)-set(requested_ids):
+            raise UnsupportedRequest('Requested balance model conflicts with the selected scene',
+                                     missing_assets=balance_scenes)
+        if scene_options and scene_options['mode']!='existing':
+            raise UnsupportedRequest('The balance needs its registered instrument geometry',
+                                     missing_capabilities=['calibrated_balance_layout'])
+        if scene_count is not None and scene_count != len(balance_scenes):
+            raise UnsupportedRequest('The requested balance models have fewer calibrated scenes than requested',
+                                     missing_capabilities=['calibrated_balance_layout'])
+        scene_options=scene_request({'mode':'existing','scene_ids':balance_scenes})
     if successes_per_scene is not None and plan.get('successes_per_scene',successes_per_scene)!=successes_per_scene:
         raise ValueError('successes_per_scene conflicts with instruction')
     successes_per_scene=successes_per_scene if successes_per_scene is not None else plan.get('successes_per_scene')

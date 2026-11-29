@@ -1,0 +1,95 @@
+{
+  "task_template": "weigh_medicine_vial",
+  "scene_id": "0",
+  "layout": {
+    "balance": {
+      "usd": "chemlab_mt_xpr204e",
+      "xyz": [
+        -0.2,
+        0.06,
+        0.73
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.10450000315904617,
+          -0.296099990606308,
+          0.0
+        ],
+        "max": [
+          0.10450000315904617,
+          0.16425000131130219,
+          0.33899998664855957
+        ]
+      }
+    },
+    "medicine_vial": {
+      "usd": "chemlab_medicine_vial",
+      "xyz": [
+        0.0,
+        -0.15,
+        0.765
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.01600000075995922,
+          -0.01600000075995922,
+          -0.027499999850988388
+        ],
+        "max": [
+          0.01600000075995922,
+          0.01600000075995922,
+          0.039500000052154066
+        ]
+      }
+    }
+  },
+  "official_instruction": {
+    "instruction": "Open the METTLER TOLEDO XPR204E top door, pick up the medicine vial from the table, place it on the weighing pan, close the door and wait for a stable reading."
+  },
+  "balance": {
+    "usd": "chemlab_mt_xpr204e",
+    "bbox": {
+      "min": [
+        -0.10450000315904617,
+        -0.296099990606308,
+        0.0
+      ],
+      "max": [
+        0.10450000315904617,
+        0.16425000131130219,
+        0.33899998664855957
+      ]
+    },
+    "door": "door_top",
+    "handle_local_m": [
+      0.0,
+      -0.05325000360608101,
+      0.33399999141693115
+    ],
+    "pan_local_m": [
+      0.0,
+      0.01825,
+      0.11
+    ],
+    "entry": "top",
+    "origin": [
+      -0.2,
+      0.06,
+      0.73
+    ]
+  }
+}

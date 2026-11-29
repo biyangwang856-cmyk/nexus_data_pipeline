@@ -416,15 +416,57 @@ def wait_for_recording_subscribers(nodes, timeout_s=15.):
 def install():
     from server.motion_generator.motion_gen_reacher import CuroboMotion
     from server.command_controller import CommandController
-    from pxr import Usd,UsdGeom,UsdPhysics
+    from pxr import Gf,Sdf,Usd,UsdGeom,UsdPhysics
     import omni.usd
     from isaacsim.core.api.controllers.articulation_controller import ArticulationController
     from isaacsim.core.api import World
     from sim_backend import physics, to_numpy
     import numpy as np
     from scipy.spatial.transform import Rotation
+    balance_path='/World/Objects/balance/entity'
+    def balance_scene(stage):
+        return bool(stage.GetPrimAtPath(balance_path+'/DoorSlide'))
+
+    def planner_collider(prim):
+        marker=prim.GetAttribute('chemlab:plannerCollider')
+        return prim.HasAPI(UsdPhysics.CollisionAPI) or bool(marker and marker.Get())
+
+    def author_balance_proxies(stage):
+        roots=[balance_path,'/World/Table','/World/Objects/medicine_vial/entity']
+        for path in roots:
+            root=stage.GetPrimAtPath(path)
+            if not root:continue
+            colliders=[p for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.CollisionAPI)
+                       and UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get() is not False]
+            for collider in colliders:
+                proxy_path=collider.GetPath().AppendChild('PlannerCollider')
+                if stage.GetPrimAtPath(proxy_path):continue
+                if collider.IsA(UsdGeom.Cube):
+                    half=UsdGeom.Cube(collider).GetSizeAttr().Get()/2
+                    xy=[(-half,-half),(half,-half),(half,half),(-half,half)]
+                elif collider.IsA(UsdGeom.Cylinder):
+                    cylinder=UsdGeom.Cylinder(collider)
+                    if cylinder.GetAxisAttr().Get()!='Z':raise ValueError('Balance proxy cylinders must be Z-up')
+                    half=cylinder.GetHeightAttr().Get()/2
+                    radius=cylinder.GetRadiusAttr().Get()/np.cos(np.pi/16.)
+                    xy=[(radius*np.cos(a),radius*np.sin(a)) for a in np.arange(16)*np.pi/8.]
+                else:continue
+                count=len(xy)
+                points=[Gf.Vec3f(x,y,z) for z in (-half,half) for x,y in xy]
+                faces=[(0,i+1,i) for i in range(1,count-1)]+[(count,count+i,count+i+1) for i in range(1,count-1)]
+                for i in range(count):
+                    j=(i+1)%count
+                    faces.extend(((i,j,count+j),(i,count+j,count+i)))
+                proxy=UsdGeom.Mesh.Define(stage,proxy_path)
+                proxy.CreatePointsAttr(points);proxy.CreateFaceVertexCountsAttr([3]*len(faces))
+                proxy.CreateFaceVertexIndicesAttr([index for face in faces for index in face])
+                proxy.CreateSubdivisionSchemeAttr('none');proxy.MakeInvisible()
+                proxy.GetPrim().CreateAttribute('chemlab:plannerCollider',Sdf.ValueTypeNames.Bool).Set(True)
+
     original_extract=CuroboMotion._extract_cached_obstacles
     def extract_physical_world(self,*args,**kwargs):
+        stage=omni.usd.get_context().get_stage()
+        if balance_scene(stage):author_balance_proxies(stage)
         result=original_extract(self,*args,**kwargs)
         # The phone scene contains a 100 m photographic HDR enclosure. It has
         # no PhysX CollisionAPI, but the USD mesh parser registers it as a solid
@@ -432,12 +474,15 @@ def install():
         # keep the real table, task geometry and all enabled physical colliders.
         stage=omni.usd.get_context().get_stage();excluded=[]
         for path in list(CuroboMotion.cached_obstacle_info):
-            if not path.startswith('/World/hdr_backdrop/'):continue
+            hdr=path.startswith('/World/hdr_backdrop/')
+            chemlab=path.startswith(balance_path+'/') and balance_scene(stage)
+            if not (hdr or chemlab):continue
             prim=stage.GetPrimAtPath(path)
-            if not prim:raise RuntimeError('Missing HDR prim during collision audit')
+            if not prim:raise RuntimeError('Missing render prim during collision audit: '+path)
             enabled=prim.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is not False
-            if enabled:continue
-            excluded.append({'path':path,'reason':'render_only_hdr_backdrop_without_enabled_physical_collision'})
+            if enabled or (chemlab and planner_collider(prim)):continue
+            reason='render_only_hdr_backdrop_without_enabled_physical_collision' if hdr else 'chemlab_visual_mesh_without_physical_collision'
+            excluded.append({'path':path,'reason':reason})
             CuroboMotion.cached_obstacle_info.pop(path)
         evidence=Path(os.environ['GENIE_EPISODE_EVIDENCE']);evidence.mkdir(parents=True,exist_ok=True)
         policy=evidence/'planner-geometry-policy.json'
@@ -449,16 +494,41 @@ def install():
     CuroboMotion._extract_cached_obstacles=extract_physical_world
     original_motion_init=CuroboMotion.__init__
     def motion_init(self,*args,**kwargs):
-        original_motion_init(self,*args,**kwargs)
+        if os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':
+            from server.motion_generator.motion_gen_reacher import BatchMotionPlanner
+            warmup=BatchMotionPlanner.warmup
+            def pilot_warmup(planner,*unused,**options):
+                # Let cuRobo build its CUDA graphs on the first real motion.
+                return None
+            BatchMotionPlanner.warmup=pilot_warmup
+            try:original_motion_init(self,*args,**kwargs)
+            finally:BatchMotionPlanner.warmup=warmup
+        else:original_motion_init(self,*args,**kwargs)
         self.max_attempts=int(os.environ.get('GENIE_PLANNER_MAX_ATTEMPTS','8'))
         self.plan_config.max_attempts=self.max_attempts
         self._reach_settle_max_delay_s=2.0
     CuroboMotion.__init__=motion_init
+    native_pose_plan=CuroboMotion.calculate_ik_goal
+    def xpr_pose_plan(self,*args,**kwargs):
+        result=native_pose_plan(self,*args,**kwargs)
+        stage=omni.usd.get_context().get_stage()
+        if (stage.GetPrimAtPath(balance_path+'/door_top') and self._active_is_right
+                and self.success and self.cmd_plan is not None):
+            from xpr_path_planner import coupled_mask
+            positions=to_numpy(self.cmd_plan.position)
+            if not coupled_mask(positions,list(self.cmd_plan.joint_names)).all():
+                self.cmd_plan=None
+                self.reached=True
+                self.success=False
+        return result
+    CuroboMotion.calculate_ik_goal=xpr_pose_plan
     original_slowdown=CommandController._resolve_slowdown_factor
     def bounded_speed(self,user_factor):
         # Native 1.34 s paths requested multi-radian wrist changes that the
         # physical drives could not follow. Resample commands without setting q.
-        return original_slowdown(self,user_factor)*4.0
+        slowdown = original_slowdown(self,user_factor)
+        stage = omni.usd.get_context().get_stage()
+        return slowdown * 4.0 if stage and balance_scene(stage) else slowdown
     CommandController._resolve_slowdown_factor=bounded_speed
     original_apply=ArticulationController.apply_action
     journal_path=Path(os.environ['GENIE_EPISODE_EVIDENCE'])/'native-control-commands.jsonl'
@@ -662,15 +732,30 @@ def install():
                 solver.solve_pose = solve
             plan = self.cmd_plan
             witness = {}
+            retimed_factor = 1.
             if self.success and plan is not None:
                 measured = to_numpy(physics.get_joint_positions(self.robot, as_torch=False)).reshape(-1)
+                names = physics.get_dof_names(self.robot)
                 plan_positions = to_numpy(plan.position)
-                witness = largest_arm_joint_step(plan.joint_names, plan_positions, physics.get_dof_names(self.robot), measured)
+                witness = largest_arm_joint_step(plan.joint_names, plan_positions, names, measured)
+                stage = omni.usd.get_context().get_stage()
+                top_balance = bool(stage and stage.GetPrimAtPath(balance_path+'/door_top'))
+                # A valid Cartesian branch can still exceed the archived G2
+                # joint velocity limit within a single 120 Hz drive interval.
+                # Increase its duration before dispatch on the same joint path.
+                if top_balance and .040 < witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD:
+                    retimed_factor = float(np.ceil(witness['step_rad']/.040))
+                    self.cmd_plan = self._resample_cmd_plan(plan, retimed_factor)
+                    plan_positions = to_numpy(self.cmd_plan.position)
+                    witness = largest_arm_joint_step(plan.joint_names, plan_positions, names, measured)
+                    witness['weighing_command_rate_passed'] = witness['step_rad'] <= .040 + 1e-6
                 if strict_wrist:
                     witness['coupled_wrist_passed'] = bool(g2_coupled_wrist_mask(plan.joint_names, plan_positions).all())
             passed = bool(witness) and witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD
             passed = passed and witness.get('coupled_wrist_passed', True)
+            passed = passed and witness.get('weighing_command_rate_passed', True)
             record = {'passed': passed, **witness, 'limit_rad': MAX_LOCAL_ARM_JOINT_STEP_RAD,
+                      'retimed_factor': retimed_factor,
                       'ik_candidates_rejected_by_continuity': rejected_candidates,
                       'local_seed_attempts': seed_attempts, 'first_unsolved_waypoint': first_unsolved,
                       'sim_time': float(World.instance().current_time)}
@@ -729,6 +814,11 @@ def install():
     original_attach=CuroboMotion.attach_obj
     original_add=CuroboMotion.add_obstacle_from_prim_path
     def add_obstacle(self,prim_path,usd_path):
+        stage=omni.usd.get_context().get_stage()
+        if prim_path.startswith(balance_path) and balance_scene(stage):
+            root=stage.GetPrimAtPath(prim_path)
+            return sum(original_add(self,str(prim.GetPath()),None) for prim in Usd.PrimRange(root)
+                       if prim.IsA(UsdGeom.Mesh) and planner_collider(prim)) if root else 0
         if not prim_path.startswith(('/World/background/','/World/Background/')):
             return original_add(self,prim_path,usd_path)
         saved=self.ignore_substring_list
@@ -811,6 +901,77 @@ def install():
         global _controller
         _controller=self
         cfg=self.data['command_config'];name=cfg.get('command')
+        if name in ('ProjectXprPreflight', 'ProjectXprExecute', 'ProjectXprApproach'):
+            if not balance_scene(omni.usd.get_context().get_stage()):
+                raise ValueError('XPR trajectory query without a balance scene')
+            from xpr_path_planner import approach, checked_release, dispatch, plan
+            if name=='ProjectXprApproach':
+                approach(self,cfg)
+            elif name=='ProjectXprExecute':
+                dispatch(self,cfg)
+            else:
+                if cfg.get('cache_release') and checked_release(self,cfg['phases'][0]) is not None:
+                    self.data_to_send={'success':True,'retained_release_branch':True}
+                    return
+                result=plan(self,cfg['phases'],forecast=cfg.get('forecast',False))
+                if cfg.get('cache_release') and result['success']:
+                    release=cfg['phases'][0]
+                    from xpr_path_planner import remember_release
+                    remember_release(self,result,release,result['start'])
+                if cfg.get('cache_carry'):
+                    self._project_xpr_carry=result if result['success'] else None
+                self.data_to_send={k:v for k,v in result.items() if k not in {'motion','start','phases','names'}}
+                if result['success'] and 'approach_medicine_vial' in result['phases']:
+                    self.data_to_send['approach_goal']=dict(zip(
+                        result['names'],result['phases']['approach_medicine_vial'][-1].tolist()))
+            return
+        if name=='ProjectXprFingerDrive':
+            from isaacsim.core.utils.types import ArticulationAction
+            from sim_backend import physics
+
+            if not balance_scene(omni.usd.get_context().get_stage()):
+                raise ValueError('XPR drive request without a balance scene')
+            robot=self._init_grippers()
+            names=physics.get_dof_names(robot)
+            actuator=self.gripper_R._joint_control_prim.rsplit('/',1)[-1]
+            indices=np.asarray([names.index(actuator)])
+            view=robot._articulation_view
+            if cfg['mode']=='save':
+                self._project_xpr_finger_drive=tuple(
+                    to_numpy(a).reshape(-1)[indices].copy()
+                    for a in (*view.get_gains(),view.get_max_efforts()))
+            elif cfg['mode']=='restore':
+                stiffness,damping,effort=self._project_xpr_finger_drive
+                current=to_numpy(physics.get_joint_positions(robot,as_torch=False)).reshape(-1)[indices]
+                physics.apply_action(robot,ArticulationAction(
+                    joint_positions=current,joint_velocities=np.zeros(1),joint_indices=indices))
+                physics.set_gains(robot,kps=stiffness,kds=damping,joint_indices=indices)
+                physics.set_max_efforts(robot,effort,joint_indices=indices)
+            else:
+                raise ValueError('Unknown XPR drive operation')
+            actual=[float(to_numpy(a).reshape(-1)[indices][0])
+                    for a in (*view.get_gains(),view.get_max_efforts())]
+            expected=[float(a[0]) for a in self._project_xpr_finger_drive]
+            self.data_to_send={'success':bool(np.allclose(actual,expected)),
+                               'actuator':actuator,'mode':cfg['mode'],
+                               'stiffness':actual[0],'damping':actual[1],'max_effort_Nm':actual[2]}
+            return
+        if name=='ProjectBalancePanLoad':
+            vial=cfg.get('vial','');pan=cfg.get('pan','')
+            if vial!='/World/Objects/medicine_vial/entity' or pan!='/World/Objects/balance/entity/Pan':
+                raise ValueError('Unexpected balance load prim')
+            try:
+                view=getattr(self,'_project_balance_contact_view',None)
+                if view is None:
+                    view=World.instance().physics_sim_view.create_rigid_contact_view(vial,filter_patterns=[pan])
+                    self._project_balance_contact_view=view
+                dt=float(World.instance().get_physics_dt())
+                forces=to_numpy(view.get_contact_force_matrix(dt=dt))
+                mass=float(forces.reshape(-1,3)[:,2].sum()*1000.0/9.81)
+                self.data_to_send={'success':bool(np.isfinite(mass)),'mass_g':abs(mass)}
+            except (AttributeError,RuntimeError,ValueError) as exc:
+                self.data_to_send={'success':False,'error':str(exc)}
+            return
         if name=='ProjectTransportClearance':
             if not guard_local:
                 raise RuntimeError('Native transport clearance guard is unavailable')

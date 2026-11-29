@@ -284,6 +284,9 @@ def launch(args):
  if dynamic and args.task=='probe_rotate_held_about_tool':
   profile=json.loads((dynamic/'scene_info.json').read_bytes())['project_rotation_probe']
   if profile.get('completion')=='pack_phone':files.append('rotation_reuse.py')
+ if args.task=='weigh_medicine_vial' and not strict_frozen:
+  files.extend(name for name in ('balance_skills.py','xpr_path_planner.py')
+               if not frozen or (frozen/'source'/name).is_file())
  for f in files:
   origin=(frozen/'source' if frozen else ROOT)/f
   if strict_frozen and (Path(f).name!=f or hashlib.sha256(origin.read_bytes()).hexdigest()!=previous['source_sha256'][f]):
@@ -354,6 +357,7 @@ modules.extend(name for name in ['scene_contract','skill_recovery','goal_composi
 modules.extend(['skill_registry','task_geometry','qwen_backend','structured_planner','skill_executor','collection_programs'])
 if (source/'rotation_reuse.py').is_file():modules.append('rotation_reuse')
 if (source/'task_plugins.py').is_file():modules.insert(2,'task_plugins')
+if (source/'balance_skills.py').is_file():modules.insert(modules.index('skill_executor'),'balance_skills')
 for name in modules:
     spec=importlib.util.spec_from_file_location(name,source/(name+'.py'))
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module
@@ -379,6 +383,8 @@ execute_task=task_module.execute_task
   command+=['-v',f'{a}:{b}:{mode}']
  if config.extra:
   command+=['--memory',str(EXTRA_MEMORY_BYTES),'--memory-swap',str(EXTRA_MEMORY_BYTES),'--no-healthcheck']
+ if ROOT!=Path('/home/vipuser/by/genie_sim') and (ROOT/'secrets').exists():
+  command+=['-v',f'{(ROOT/"secrets").resolve()}:/home/vipuser/by/genie_sim/secrets:ro']
  calibration=frozen/'source/robot-calibration.json' if frozen else adapter.calibration_path(ROOT)
  if calibration and calibration.exists():
   calibrated=json.loads(calibration.read_text())
@@ -411,8 +417,9 @@ execute_task=task_module.execute_task
   values.update(XDG_CONFIG_HOME=str(isolation/'config'),TMPDIR=str(isolation/'tmp'),
                 CUDA_CACHE_PATH=str(isolation/'cuda'),ROS_LOG_DIR=str(isolation/'ros-logs'),
                 PYTHONDONTWRITEBYTECODE='1',MALLOC_ARENA_MAX='2',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='2')
+ if args.task=='weigh_medicine_vial' and os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':values['GENIE_BALANCE_FAST_WARMUP']='1'
  for k,v in values.items():command+=['-e',f'{k}={v}']
- command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--render','--server-start-timeout','600','--episode-timeout',str(EPISODE_TIMEOUT_S),
+ command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--server-start-timeout','600','--render','--episode-timeout',str(EPISODE_TIMEOUT_S),
            '--task-result-timeout',str(RECORDING_RESULT_TIMEOUT_S),'--report-dir',str(out)]
  receipt={'task':task,'scene':args.scene,'robot_id':args.robot_id,'execution_mode':args.execution_mode,'seed':seed,'physics_backend':args.physics_backend,'planner_backend':'curobo_cuda','renderer_backend':'cuda',
  'container':name,'image':IMAGE,'source_sha256':{f:hashlib.sha256((source/f).read_bytes()).hexdigest() for f in files},'task_loader_sha256':loader_sha256,'created_unix':time.time(),'accepted_success':False}
