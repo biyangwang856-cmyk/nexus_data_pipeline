@@ -399,8 +399,17 @@ class BalanceSkills:
         if self.xpr_route is not None:
             routes.insert(0, self.xpr_route)
         lifts = [(-.05,-.02,.10),(-.08,0.,.115),(-.06,-.06,.12),(-.105,-.02,.14)]
-        candidates = [(self.xpr_measured_route(transform,z), shift)
-                      for z in (.1495,.1455,.1525,.1415) for shift in lifts]
+        # Preflight the calibrated wrist corridor as a complete carry candidate.
+        # The path is expressed in the vial frame for the same payload checks
+        # used by the other candidates.
+        wrist_to_vial = np.linalg.inv(transform)
+        clearance_routes = [
+            self.xpr_wrist_clearance_route(transform, offset) @ wrist_to_vial
+            for offset in ([0.,0.,0.], [0.,.004,.004], [.003,.004,.008], [-.003,.002,.006])
+        ]
+        candidates = [(route, shift) for route in clearance_routes for shift in (lifts[0], None)]
+        candidates.extend((self.xpr_measured_route(transform,z), shift)
+                          for z in (.1495,.1455,.1525,.1415) for shift in lifts)
         candidates.extend((route,shift) for route in routes for shift in (lifts[0],None))
         for route, offset in candidates:
             phases = self.xpr_carry(bottle, transform, route, offset)

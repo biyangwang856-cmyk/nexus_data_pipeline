@@ -526,7 +526,9 @@ def install():
     def bounded_speed(self,user_factor):
         # Native 1.34 s paths requested multi-radian wrist changes that the
         # physical drives could not follow. Resample commands without setting q.
-        return original_slowdown(self,user_factor)*4.0
+        slowdown = original_slowdown(self,user_factor)
+        stage = omni.usd.get_context().get_stage()
+        return slowdown * 4.0 if stage and balance_scene(stage) else slowdown
     CommandController._resolve_slowdown_factor=bounded_speed
     original_apply=ArticulationController.apply_action
     journal_path=Path(os.environ['GENIE_EPISODE_EVIDENCE'])/'native-control-commands.jsonl'
