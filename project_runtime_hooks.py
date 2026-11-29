@@ -914,6 +914,10 @@ def install():
                     self.data_to_send={'success':True,'retained_release_branch':True}
                     return
                 result=plan(self,cfg['phases'],forecast=cfg.get('forecast',False))
+                if cfg.get('cache_release') and result['success']:
+                    release=cfg['phases'][0]
+                    from xpr_path_planner import remember_release
+                    remember_release(self,result,release,result['start'])
                 if cfg.get('cache_carry'):
                     self._project_xpr_carry=result if result['success'] else None
                 self.data_to_send={k:v for k,v in result.items() if k not in {'motion','start','phases','names'}}

@@ -253,8 +253,7 @@ def dispatch(controller, config):
         return
     preview = next((p for p in config["phases"] if p["name"] == "preview_vial_release_clearance"), None)
     if preview is not None:
-        controller._project_xpr_release = (checked["motion"], checked["names"], preview["poses"],
-            np.vstack((checked["phases"][phase["name"]][-1], checked["phases"][preview["name"]])))
+        remember_release(controller, checked, preview, checked["phases"][phase["name"]][-1])
     path = np.vstack((checked["start"][None], checked["phases"][phase["name"]]))
     play(controller, config, checked["motion"], checked["names"], path)
 
@@ -287,6 +286,14 @@ def verify_joint_path(ui, motion, sampler, names, path):
              for a, b, delta in zip(path[:-1], path[1:], max_delta)]
     samples = motion.tensor_args.to_device(np.concatenate(edges))
     return bool(sampler.check_samples_feasibility(samples).all().item())
+
+
+def remember_release(controller, plan_result, phase, start):
+    """Keep the joint branch that was just verified for this empty-hand path."""
+    controller._project_xpr_release = (
+        plan_result["motion"], plan_result["names"], phase["poses"],
+        np.vstack((start, plan_result["phases"][phase["name"]])),
+    )
 
 
 def checked_release(controller, phase):

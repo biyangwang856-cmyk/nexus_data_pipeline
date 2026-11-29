@@ -1,10 +1,11 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from xpr_path_planner import coupled_mask, resample
+from xpr_path_planner import coupled_mask, remember_release, resample
 
 from robot_adapters import load_robot
 from skill_registry import validate_plan
@@ -57,6 +58,22 @@ class BalancePlanTests(unittest.TestCase):
         np.testing.assert_array_equal(path[[0, -1]], sparse[[0, -1]])
         self.assertTrue(coupled_mask(path, names).all())
         self.assertLessEqual(float(np.max(np.abs(np.diff(path, axis=0)))), .35/120+1e-12)
+
+    def test_release_preflight_saves_the_checked_branch_from_measured_joints(self):
+        controller = SimpleNamespace()
+        start = np.array([.2, .3])
+        waypoints = np.array([[.21, .31], [.22, .32]])
+        motion = object()
+        phase = {'name': 'clear_weighing_pan', 'poses': [[[1.]]]}
+        result = {'motion': motion, 'names': ['joint1', 'joint2'], 'phases': {phase['name']: waypoints}}
+
+        remember_release(controller, result, phase, start)
+
+        saved_motion, names, poses, path = controller._project_xpr_release
+        self.assertIs(saved_motion, motion)
+        self.assertEqual(names, result['names'])
+        self.assertEqual(poses, phase['poses'])
+        np.testing.assert_array_equal(path, np.vstack((start, waypoints)))
 
     def test_registered_assets_extend_an_older_semantic_index(self):
         with TemporaryDirectory() as folder:
