@@ -37,15 +37,7 @@ def recording_path(run):
 def native_arrays(run,*,require_gains=True):
     run=Path(run);raw=recording_path(run)
     frames=json.loads((raw/'state.json').read_text())['frames']
-    names=frames[0]['robot']['joints']['joint_name'];width=len(names)
-    if len(set(names))!=width:raise ValueError('Duplicate measured joint name')
-    state=[]
-    for f in frames:
-        joints=f['robot']['joints']
-        if joints['joint_name']!=names:raise ValueError('Changing measured joint order')
-        state.append(joints['joint_position'])
-    state=np.asarray(state,dtype=np.float32);times=np.asarray([f['time_stamp'] for f in frames])
-    if state.shape!=(len(frames),width) or not np.isfinite(state).all():raise ValueError('Invalid measured state')
+    times=np.asarray([f['time_stamp'] for f in frames])
     if not np.all(np.diff(times)>0):raise ValueError('Nonmonotone native observations')
     if not np.allclose(times-times[0],np.arange(len(times))/FPS,atol=.00011,rtol=0):raise ValueError('Native frames are not synchronized at 30 Hz')
     commands=[json.loads(line) for line in (run/'evidence/native-control-commands.jsonl').read_text().splitlines()]
@@ -55,6 +47,41 @@ def native_arrays(run,*,require_gains=True):
     # resolves that quantization, never shifts commands by a control timestep.
     selected=np.searchsorted(command_times,times+.000051,side='right')-1
     if np.any(selected<0):raise ValueError('Observation precedes every archived actuator command')
+    state_joints0=frames[0]['robot']['joints']
+    state_names=state_joints0['joint_name']
+    command_names=commands[0]['joint_names'] if commands else []
+    can_use_command_measured=(
+        bool(commands)
+        and all(commands[index].get('measured_joint_positions_before') is not None for index in selected)
+    )
+    use_command_measured=(
+        can_use_command_measured
+        and (len(state_joints0['joint_position'])!=len(state_names)
+             or set(state_names)!=set(command_names))
+    )
+    if use_command_measured:
+        names=list(command_names);width=len(names)
+        if not width or len(set(names))!=width:raise ValueError('Duplicate or missing command joint name')
+        state=[]
+        for index in selected:
+            c=commands[index];order=c['joint_names'];measured=c['measured_joint_positions_before']
+            if len(order)!=width or set(order)!=set(names) or len(measured)!=width:
+                raise ValueError('Measured command state dimension mismatch')
+            reorder=[order.index(name) for name in names]
+            state.append([measured[i] for i in reorder])
+        state=np.asarray(state,dtype=np.float32)
+        state_source='native_control_commands_measured_before'
+    else:
+        names=state_names;width=len(names)
+        if len(set(names))!=width:raise ValueError('Duplicate measured joint name')
+        state=[]
+        for f in frames:
+            joints=f['robot']['joints']
+            if joints['joint_name']!=names:raise ValueError('Changing measured joint order')
+            state.append(joints['joint_position'])
+        state=np.asarray(state,dtype=np.float32)
+        state_source='state_json'
+    if state.shape!=(len(frames),width) or not np.isfinite(state).all():raise ValueError('Invalid measured state')
     columns={'observation.state':state,'observation.sim_time':times.astype(np.float32),
         'action.command_time':command_times[selected].astype(np.float32)}
     fields={'action':'applied_joint_positions','action.velocity':'applied_joint_velocities','action.effort':'applied_joint_efforts'}
@@ -100,6 +127,7 @@ def native_arrays(run,*,require_gains=True):
             'valid_masks':'unitless; 1 means native target present'},
         'control_activation':'Position/velocity target influence is defined by the archived stiffness/damping; passive zero-gain targets are not active commands.',
         'state_semantics':'measured native joint positions, in the same explicitly named joint order',
+        'state_source':state_source,
         'alignment':'last applied actuator command at each observation instant; zero-order hold; equal-time commands resolved by journal order',
         'command_clock_quantization_tolerance_s':.000051,'source_command_count':len(commands),
         'drive_parameters_present':all('action.'+k in columns for k in ['stiffness','damping','effort_limit']),

@@ -40,7 +40,7 @@ def pinned_code():
              "scene_composer.py", "scene_catalog.py", "asset_retrieval.py", "genie_extensions.py",
              "trajectory_diversity.py", "trajectory_admission.py", "trajectory_replay.py",
              "container_goal.py", "container_scene.py",
-             "balance_skills.py", "xpr_path_planner.py",
+             "balance_skills.py", "xpr_path_planner.py", "centrifuge_skills.py",
              "output/insertion-certificate.json", "output/insertion_target_v2.json"]
     for directory in ("pipeline/task_contracts", "pipeline/robots", "configs"):
         files += [str(path.relative_to(ROOT)) for path in (ROOT/directory).glob("*")

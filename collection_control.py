@@ -7,11 +7,13 @@ import socket
 from robot_adapters import ROOT,load_robot
 from scene_contract import require_id,verify_manifest
 STORAGE=Path('/data/by/genie_sim')
-SOCKET='unix:///data/by/genie_sim/dockerhub-sidebuild-20261119/docker.sock'
-IMAGE='geniesim-by-collection:a100-20261119'
-GPU='GPU-e5908cee-00db-8139-60af-09a2f7d872fc'
-SECONDARY_GPU='GPU-82e9402e-b6e6-4fe7-9ba6-1e09e4362b41'
-EPISODE_TIMEOUT_S=3450
+SOCKET=os.environ.get('GENIE_DOCKER_SOCKET','unix:///data/by/genie_sim/dockerhub-sidebuild-20261119/docker.sock')
+IMAGE=os.environ.get('GENIE_COLLECTION_IMAGE','geniesim-by-collection:a100-20261119')
+GPU=os.environ.get('GENIE_PRIMARY_GPU','GPU-e5908cee-00db-8139-60af-09a2f7d872fc')
+SECONDARY_GPU=os.environ.get('GENIE_SECONDARY_GPU','GPU-82e9402e-b6e6-4fe7-9ba6-1e09e4362b41')
+DOCKER_USER=os.environ.get('GENIE_DOCKER_USER','1000:1000')
+GPU_FLAG_STYLE=os.environ.get('GENIE_DOCKER_GPU_STYLE','cdi')
+EPISODE_TIMEOUT_S=int(os.environ.get('GENIE_EPISODE_TIMEOUT_S','4800'))
 RECORDING_RESULT_TIMEOUT_S=1200
 SLOT_BUSY_EXIT=75
 GIB = 1024**3
@@ -287,6 +289,9 @@ def launch(args):
  if args.task=='weigh_medicine_vial' and not strict_frozen:
   files.extend(name for name in ('balance_skills.py','xpr_path_planner.py')
                if not frozen or (frozen/'source'/name).is_file())
+ if args.task=='centrifuge_cycle' and not strict_frozen:
+  files.extend(name for name in ('centrifuge_skills.py',)
+               if not frozen or (frozen/'source'/name).is_file())
  for f in files:
   origin=(frozen/'source' if frozen else ROOT)/f
   if strict_frozen and (Path(f).name!=f or hashlib.sha256(origin.read_bytes()).hexdigest()!=previous['source_sha256'][f]):
@@ -358,6 +363,7 @@ modules.extend(['skill_registry','task_geometry','qwen_backend','structured_plan
 if (source/'rotation_reuse.py').is_file():modules.append('rotation_reuse')
 if (source/'task_plugins.py').is_file():modules.insert(2,'task_plugins')
 if (source/'balance_skills.py').is_file():modules.insert(modules.index('skill_executor'),'balance_skills')
+if (source/'centrifuge_skills.py').is_file():modules.insert(modules.index('skill_executor'),'centrifuge_skills')
 for name in modules:
     spec=importlib.util.spec_from_file_location(name,source/(name+'.py'))
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module
@@ -373,8 +379,10 @@ execute_task=task_module.execute_task
   loader_file.write_text(loader)
   loader_sha256=hashlib.sha256(loader.encode()).hexdigest()
  name='genie-by-'+args.label
- command=['docker','run','-d','--name',name,'--network=host','--user','1000:1000','--shm-size=8g',
-          '--label','geniesim.collection-slot='+args.slot,'--device=nvidia.com/gpu='+slot_profile['gpu_uuid']]
+ gpu_args=(['--gpus','device='+slot_profile['gpu_uuid']] if GPU_FLAG_STYLE=='gpus'
+           else ['--device=nvidia.com/gpu='+slot_profile['gpu_uuid']])
+ command=['docker','run','-d','--name',name,'--network=host','--user',DOCKER_USER,'--shm-size=8g',
+          '--label','geniesim.collection-slot='+args.slot,*gpu_args]
  if getattr(args,'owner_job',None):command+=['--label','geniesim.owner-job='+args.owner_job]
  private_recording=bool(scene_manifest or args.slot!='primary')
  isolation=out/'isolated-runtime'
@@ -391,6 +399,8 @@ execute_task=task_module.execute_task
   shutil.copy2(frozen/'source/robot.urdf' if frozen else calibrated['host_calibrated_urdf'],source/'robot.urdf')
   for target in adapter.calibrated_urdf_targets(calibrated):
    command+=['-v',str(source/'robot.urdf')+':'+target+':ro']
+  for src_m,dst_m,mode_m in (adapter.extra_mounts(calibrated) if hasattr(adapter,'extra_mounts') else ()):
+   command+=['-v',f'{src_m}:{dst_m}:{mode_m}']
   shutil.copy2(calibration,source/'robot-calibration.json')
   files+=['robot.urdf','robot-calibration.json']
  assets=str((ROOT/'GenieSimAssets').resolve() if scene_manifest else ROOT/'GenieSimAssets')
@@ -418,6 +428,7 @@ execute_task=task_module.execute_task
                 CUDA_CACHE_PATH=str(isolation/'cuda'),ROS_LOG_DIR=str(isolation/'ros-logs'),
                 PYTHONDONTWRITEBYTECODE='1',MALLOC_ARENA_MAX='2',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='2')
  if args.task=='weigh_medicine_vial' and os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':values['GENIE_BALANCE_FAST_WARMUP']='1'
+ if args.robot_id=='g2crsb_o6_v2':values['GENIE_CAMERA_PRESERVE_AUTHORED']='1'
  for k,v in values.items():command+=['-e',f'{k}={v}']
  command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--server-start-timeout','600','--render','--episode-timeout',str(EPISODE_TIMEOUT_S),
            '--task-result-timeout',str(RECORDING_RESULT_TIMEOUT_S),'--report-dir',str(out)]

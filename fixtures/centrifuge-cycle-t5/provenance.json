@@ -1,0 +1,91 @@
+{
+  "server": "yolo-server",
+  "run_directory": "/data/by/genie_sim/collection-runs/centrifuge-cycle-t5",
+  "task": "g2crsb90d_finemanip_centrifuge_cycle",
+  "scene": "0",
+  "seed": 1772436200,
+  "physics_backend": "cpu",
+  "slot": "secondary",
+  "image": "geniesim-by-collection:a100-20261119",
+  "authored_centrifuge_base_m": [
+    -0.08,
+    -0.18,
+    0.73
+  ],
+  "handle_local_m": [
+    0.0,
+    0.004,
+    0.311
+  ],
+  "observed_s01_rounds": [
+    {
+      "plan_sha256": "8c122110bc7549663388fcbb6e5b656448fe03e24ef936684f6e98326a33675b",
+      "target_m": [
+        -0.010524929531086677,
+        -0.2703184209259906,
+        1.0409998397311848
+      ],
+      "base_frame_m": [
+        -0.010524929531086677,
+        -0.2743184209259906,
+        0.7299998397311849
+      ],
+      "attempt_errors_m": [
+        0.025087595182509498,
+        0.03254865844247518,
+        0.044621818692495846,
+        0.04033365274177417,
+        0.08995764075575519
+      ],
+      "offset_from_authored_base_m": 0.11714414173426901,
+      "base_delta_from_authored_m": [
+        0.06947507046891332,
+        -0.09431842092599063,
+        -1.6026881510811108e-07
+      ],
+      "first_attempt_error_m": 0.025087595182509498,
+      "reported_error_m": 0.08995764075575519
+    },
+    {
+      "plan_sha256": "9f7bf356f3eeea34f93a698e9c05497c89ba67148a415bbc99d7b6381edc4a82",
+      "target_m": [
+        -0.0012809182128041192,
+        -0.35409116678250896,
+        1.0410001602031709
+      ],
+      "base_frame_m": [
+        -0.0012809182128041192,
+        -0.35809116678250896,
+        0.7300001602031709
+      ],
+      "attempt_errors_m": [
+        0.039424284036493354,
+        0.04989547020910272,
+        0.03463144122301626,
+        0.05689802257336837,
+        0.05543960394646697
+      ],
+      "offset_from_authored_base_m": 0.19471301323589116,
+      "base_delta_from_authored_m": [
+        0.07871908178719589,
+        -0.17809116678250897,
+        1.6020317095133407e-07
+      ],
+      "base_delta_from_previous_m": 0.0842812238502506,
+      "first_attempt_error_m": 0.039424284036493354,
+      "reported_error_m": 0.05543960394646697
+    }
+  ],
+  "observation": "The first S01 handle target already implies a base frame displaced from the authored scene pose, before any lid contact. Later rounds show the base moving further; the reported ~84 mm is reproduced between rounds 1 and 2.",
+  "files": {
+    "launch.json": "fc4fe4a8db665100178add1147839384c2a88529738417cc1292a7f6ab5f67e8",
+    "prepared-plan.json": "28b9e8c9d76e9b797a46d36ebbe2011fd9d28f0fc4363bb3b2d47bfbcb8fae12",
+    "request.json": "80ac9914944d22beae3c874cb27a7d35240f396481858a53189a9c35d2fb3d77",
+    "robot-profile.json": "9195e9ee9371e41834c8ef11c6e9738cf94e1a7a8d18d2974bd5ee4a8998f042",
+    "scene.usda": "0ed53282199209369a98340113d4485cabe18c5d354b391d8c0a63c9f08860d6",
+    "scene_info.json": "55a9cf67b3e491675b264533281f3f630c5a4f82a7896b00ee40c32be57056fd",
+    "skill-execution.jsonl": "1f89cfb3cacfaed2ac3b780df880d7ee50c4b796610eac0b358b781c03bd6d9b",
+    "task_info.json": "a0cda0d0dfe7bb8ffb7436e2f9e9629d68c00bce42868a596c9d69dc5c0a6fa3"
+  },
+  "captured": "2026-11-30 read-only over ssh; no server writes"
+}

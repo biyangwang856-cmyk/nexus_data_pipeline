@@ -1,0 +1,9 @@
+{
+  "instruction": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack.",
+  "task_id": "centrifuge_cycle",
+  "source_task_id": "g2crsb90d_finemanip_centrifuge_cycle",
+  "scene_id": "0",
+  "robot_id": "g2crsb90d",
+  "execution_mode": "structured",
+  "seed": 1772436200
+}

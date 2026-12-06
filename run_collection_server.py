@@ -124,12 +124,29 @@ def install_project_hooks():
         center=np.median(np.asarray(targets),axis=0)
         self._project_wrist_cameras={}
         records=[]
+        preserve_authored = os.environ.get('GENIE_CAMERA_PRESERVE_AUTHORED', '0') == '1'
         for name in self.cameras:
             prim=stage.GetPrimAtPath(name)
             if not prim:continue
             current=cache.GetLocalToWorldTransform(prim)
             eye=np.asarray(current.ExtractTranslation())
             side='l' if 'Left_Camera' in name else 'r' if 'Right_Camera' in name else None
+            if preserve_authored:
+                parent=cache.GetLocalToWorldTransform(prim.GetParent())
+                local=current*parent.GetInverse()
+                if side:
+                    wrist=cache.GetLocalToWorldTransform(stage.GetPrimAtPath('/G2/arm_'+side+'_end_link'))
+                    mount=(current*wrist.GetInverse())
+                    self._project_wrist_cameras[name]=(side,np.asarray(mount).T.copy())
+                    xf=UsdGeom.Xformable(prim);xf.ClearXformOpOrder();op=xf.AddTransformOp()
+                    xf.SetResetXformStack(True)
+                    p,q=self._get_object_pose('/G2/arm_'+side+'_end_link')
+                    live=np.eye(4);live[:3,:3]=Rotation.from_quat(np.asarray(q)[[1,2,3,0]]).as_matrix();live[:3,3]=p
+                    op.Set(Gf.Matrix4d((live@np.asarray(mount).T).T.tolist()))
+                records.append({'camera':name,'eye':eye.tolist(),'target':None,'local_matrix':np.asarray(local).tolist(),
+                    'tracking':'live_rigid_wrist_authored' if side else 'authored_parent_native',
+                    'wrist_to_camera':self._project_wrist_cameras[name][1].tolist() if side else None})
+                continue
             if side:
                 # Fabric advances the articulation without updating authored USD
                 # link transforms. Both eye and target must use the SAME frame

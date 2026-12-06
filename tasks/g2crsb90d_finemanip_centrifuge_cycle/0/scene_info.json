@@ -1,0 +1,167 @@
+{
+  "task_template": "centrifuge_cycle",
+  "scene_id": "0",
+  "layout": {
+    "centrifuge": {
+      "usd": "chemlab_centrifuge",
+      "xyz": [
+        -0.08,
+        -0.18,
+        0.73
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.199,
+          -0.04350000005215407,
+          -1.8998980166884394e-10
+        ],
+        "max": [
+          0.199,
+          0.6499999999999999,
+          0.32999999999999985
+        ]
+      }
+    },
+    "rack": {
+      "usd": "chemlab_centrifuge_rack",
+      "xyz": [
+        0.3,
+        -0.18,
+        0.73
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.1,
+          -0.06,
+          0.0
+        ],
+        "max": [
+          0.10000000000000003,
+          0.06,
+          0.07499999999999996
+        ]
+      }
+    },
+    "tube_0": {
+      "usd": "chemlab_centrifuge_tube",
+      "xyz": [
+        0.24,
+        -0.2025,
+        0.74
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.016499999910593033,
+          -0.016499999910593033,
+          1.6763801458097305e-10
+        ],
+        "max": [
+          0.016499999910593033,
+          0.016499999910593033,
+          0.11700000005215405
+        ]
+      }
+    },
+    "tube_1": {
+      "usd": "chemlab_centrifuge_tube",
+      "xyz": [
+        0.3,
+        -0.2025,
+        0.74
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.016499999910593033,
+          -0.016499999910593033,
+          1.6763801458097305e-10
+        ],
+        "max": [
+          0.016499999910593033,
+          0.016499999910593033,
+          0.11700000005215405
+        ]
+      }
+    },
+    "tube_2": {
+      "usd": "chemlab_centrifuge_tube",
+      "xyz": [
+        0.36,
+        -0.2025,
+        0.74
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "registered": true,
+      "entity_local_bbox": {
+        "min": [
+          -0.016499999910593033,
+          -0.016499999910593033,
+          1.6763801458097305e-10
+        ],
+        "max": [
+          0.016499999910593033,
+          0.016499999910593033,
+          0.11700000005215405
+        ]
+      }
+    }
+  },
+  "official_instruction": {
+    "instruction": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack."
+  },
+  "centrifuge": {
+    "usd": "chemlab_centrifuge",
+    "xyz": [
+      -0.08,
+      -0.18,
+      0.73
+    ],
+    "lid_hinge_local_m": [
+      0.0,
+      0.421,
+      0.297
+    ],
+    "lid_open_deg": 105.0,
+    "rotor_center_local_m": [
+      0.0,
+      0.19,
+      0.26
+    ],
+    "slot_radius_m": 0.055,
+    "slots": 6,
+    "tube_usd": "chemlab_centrifuge_tube",
+    "rack_usd": "chemlab_centrifuge_rack"
+  }
+}

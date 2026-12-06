@@ -1,0 +1,35 @@
+{
+  "resolved_asset_root": "/data/by/genie_sim/project-root/GenieSimAssets",
+  "runtime_asset_root_symlink": "/data/by/genie_sim/chemlab-native-complete/GenieSimAssets",
+  "asset_release_sha256": "c3de1689ee48e6a3a6b636ec0297926ce67d36dd2fd2322480a50f8f192a5216",
+  "asset_release": {
+    "dataset": "agibot_world/GenieSimAssets",
+    "revision": "f77c220cdf5d2e73fff77e1a2a0a9c7602384c44",
+    "release_id": "9fc4e4d4482f8382ce9c3ffe9d55be7b7dd1069b128dbc3bc7e5d1b191949597",
+    "file_count": 20435,
+    "status": "downloaded_and_sha256_verified"
+  },
+  "asset_dependencies": {
+    "objects/chemlab/chemlab_centrifuge/Aligned.usda": "e3f4cf945170758e7bf1c2a106b9ba199ecf5c142307f426e48320925e617b13",
+    "objects/chemlab/chemlab_centrifuge_rack/Aligned.usda": "11de55f6fbbbe04c9206c42626f47ecc9057f38aea44d8f09ecedc36a9e8d2fc",
+    "objects/chemlab/chemlab_centrifuge_tube/Aligned.usda": "6831f42eb888b33faeeb2cc946e7c9f5b1b968e04bcab01d2ca9f91950095754"
+  },
+  "asset_item_metadata": {
+    "objects/chemlab/chemlab_centrifuge/item.py": {
+      "sha256": "54580de0922229b6cb72273ec5ddb7245c1f1404c1621029cc955f6c5c6328dd",
+      "has_articulation": false
+    },
+    "objects/chemlab/chemlab_centrifuge_rack/item.py": {
+      "sha256": "72b7c29cdabeeef09cefcc482c4b74f747bb046a8f92e792ede2c4bb9292ca1e"
+    },
+    "objects/chemlab/chemlab_centrifuge_tube/item.py": {
+      "sha256": "8b06fda2a1f028d44d10b04c1d2b33f0839df34fc8d62f4216d7bd7ce17346ad"
+    }
+  },
+  "joints_unchanged": {
+    "source": "shared asset layer, byte-identical to t5",
+    "lid_joint": "/Asset/entity/lid_joint",
+    "rotor_joint": "/Asset/entity/rotor_joint"
+  },
+  "captured": "2026-11-30 read-only over ssh; no server writes"
+}

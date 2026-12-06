@@ -5,7 +5,7 @@ import re
 import os
 from pathlib import Path
 
-ROOT=Path(os.environ.get('GENIE_PROJECT_ROOT', '/home/vipuser/by/genie_sim'))
+ROOT=Path(os.environ.get('GENIE_PROJECT_ROOT','/home/vipuser/by/genie_sim'))
 
 class UnsupportedRequest(ValueError):
     def __init__(self,message,*,missing_assets=(),missing_skills=(),missing_capabilities=()):
@@ -47,7 +47,21 @@ class G2ParallelAdapter(RobotAdapter):
         return (*super().calibrated_urdf_targets(calibration),'/workspace/config/robot_cfg/G2/G2_crsB_90D_from_usd.urdf')
 
 
-ADAPTERS={'g2_parallel_v1':G2ParallelAdapter}
+class G2O6Adapter(RobotAdapter):
+    robot_ids=frozenset({'g2crsb_o6','g2crsb_o6_v2'})
+
+    def calibrated_urdf_targets(self,calibration):
+        return (*super().calibrated_urdf_targets(calibration),calibration['native_urdf'])
+
+    def extra_mounts(self,calibration):
+        mounts=[]
+        hy=calibration.get('host_curobo_yml');cy=calibration.get('container_curobo_yml')
+        if hy and cy and Path(hy).is_file():
+            mounts.append((str(hy),str(cy),'ro'))
+        return mounts
+
+
+ADAPTERS={'g2_parallel_v1':G2ParallelAdapter,'g2_linkerhand_o6_v1':G2O6Adapter}
 
 
 def load_robot(robot_id='g2crsb90d',root=ROOT):

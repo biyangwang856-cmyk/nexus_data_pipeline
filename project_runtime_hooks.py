@@ -5,6 +5,27 @@ from pathlib import Path
 
 _controller=None
 MAX_LOCAL_ARM_JOINT_STEP_RAD = .18
+# Opt-in, per-call FollowTrajectory retime used only by the isolated rack probe.
+# The probe client and the Isaac server are separate processes, so the client
+# arms the retime through the shared episode-evidence directory.
+PROBE_RETIME_ENV = 'GENIE_PROBE_FOLLOW_STEP_RAD'
+PROBE_RETIME_FLAG = 'probe-follow-retime.json'
+PROBE_RETIME_MAX_FACTOR = 12.
+# Opt-in, per-plan FK-exact straight-line selection used only by the isolated
+# rack probe's A1 lowering. r18 proved that a native "successful" IK answer is
+# only bounded by the 5 mm solver tolerance: the native filter keeps the
+# continuous candidate nearest the previous joint state, so both 8 mm lowering
+# segments dispatched a joint plan whose own FK was about 0.9 mm short and 1 mm
+# off the fixed A1 axis. The probe writes this narrow stage marker into the
+# shared episode-evidence directory around the lowering; every other task never
+# sees it. It is not an env fallback: the file both arms the mode and carries
+# the acceptance tolerance, and its phase must name the lowering.
+PROBE_EXACT_LINE_FLAG = 'probe-exact-line.json'
+PROBE_EXACT_LINE_PHASE = 'rack_probe_lower_A1_exact_line'
+PROBE_EXACT_LINE_DEFAULT_POSITION_TOL_M = .0003
+PROBE_EXACT_LINE_DEFAULT_ORIENTATION_TOL_RAD = .003
+PROBE_EXACT_LINE_MAX_RETRIES = 32
+PROBE_EXACT_LINE_WITNESS_LIMIT = 128
 G2_COUPLED_WRIST_LIMIT_RAD = 1.92
 G2_COUPLED_WRIST_PAIRS = (
     ('idx26_arm_l_joint6', 'idx27_arm_l_joint7'),
@@ -88,6 +109,15 @@ def swept_payload_clearance(tool_poses, payload_in_tool, payload_bounds, fixture
     return float(separation.max(axis=1).min())
 
 
+def centrifuge_relative_angle_deg(base_pose, rotor_pose):
+    """Measured rotor angle about the task centrifuge's vertical joint axis."""
+    import numpy as np
+
+    relative = (np.linalg.inv(np.asarray(base_pose, dtype=float))
+                @ np.asarray(rotor_pose, dtype=float))
+    return float(np.degrees(np.arctan2(relative[1, 0], relative[0, 0])))
+
+
 def tool_pose_matrices(positions, quaternions_wxyz):
     """Convert native FK components, including interleaved quaternion views."""
     import numpy as np
@@ -150,6 +180,706 @@ def largest_arm_joint_step(planned_names, planned_positions, measured_names, mea
     waypoint, joint = np.unravel_index(np.argmax(differences), differences.shape)
     return {'waypoint': int(waypoint), 'joint': names[indices[joint]],
             'step_rad': float(differences[waypoint, joint])}
+
+
+def _probe_retime_value(raw):
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('Probe retime step must be a number of radians') from exc
+    if not 0. <= value <= MAX_LOCAL_ARM_JOINT_STEP_RAD:
+        raise ValueError(f'Probe retime step must be within [0, {MAX_LOCAL_ARM_JOINT_STEP_RAD}] rad')
+    return value
+
+
+def probe_retime_step():
+    """Read the per-drive-step target armed for the running rack probe.
+
+    The probe writes its flag into the shared episode-evidence directory; the
+    environment variable is accepted as the explicit container-level fallback.
+    Unset (the default for every other task) returns 0, which disables retiming.
+    """
+    evidence = os.environ.get('GENIE_EPISODE_EVIDENCE')
+    if evidence:
+        flag = Path(evidence) / PROBE_RETIME_FLAG
+        try:
+            payload = json.loads(flag.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'Unreadable {PROBE_RETIME_FLAG}') from exc
+        else:
+            return _probe_retime_value(payload.get('step_rad'))
+    raw = os.environ.get(PROBE_RETIME_ENV, '')
+    if not raw.strip():
+        return 0.
+    return _probe_retime_value(raw)
+
+
+def probe_retime_factor(step_rad, target_rad, maximum=PROBE_RETIME_MAX_FACTOR):
+    """Time-scale a native plan only until its largest drive step meets the target."""
+    if target_rad <= 0. or step_rad <= target_rad:
+        return 1.
+    return float(min(maximum, math.ceil(step_rad / target_rad)))
+
+
+def probe_retimed_plan(motion, plan, measured_names, measured_positions, target_rad,
+                       maximum=PROBE_RETIME_MAX_FACTOR):
+    """Retime a probe FollowTrajectory plan from the live measured joint pose.
+
+    The native `_resample_cmd_plan` interpolates only the plan's own waypoints,
+    so a live start that precedes them never joins the slowed path and its first
+    command keeps the full measured->waypoint step at any factor. Prepend the
+    measured pose, mapped by joint name into the plan's joint order, and retime
+    that augmented path with the native resampler so the first dispatched
+    command is interpolated too. The plan is retimed in place, keeping its joint
+    order and endpoint; derivative fields, when the native plan carries them,
+    stay in the same contract and are scaled like the native resample. The
+    witness is measured on the commands that will actually be dispatched, and
+    the factor is only raised until the target is met or the native cap is
+    reached: the target is never relaxed.
+    """
+    import torch
+
+    names = list(plan.joint_names)
+    start_by_name = dict(zip(measured_names, measured_positions, strict=True))
+    missing = [name for name in names if name not in start_by_name]
+    if missing:
+        raise ValueError(f'Measured state is missing native plan joints: {missing}')
+    originals = {}
+    for field in ('position', 'velocity', 'acceleration', 'jerk'):
+        value = getattr(plan, field, None)
+        if value is not None:
+            originals[field] = value.detach().clone()
+    reference = originals['position']
+    start = torch.as_tensor([start_by_name[name] for name in names],
+                            dtype=reference.dtype, device=reference.device).view(1, -1)
+
+    def retime_from_start(factor):
+        plan.position = torch.cat([start, originals['position']], dim=0)
+        for field in ('velocity', 'acceleration', 'jerk'):
+            value = originals.get(field)
+            if value is not None:
+                # The live start has no planned derivative; keep the field
+                # present (same contract) and let the native resampler scale
+                # the interpolated replacements.
+                setattr(plan, field, torch.cat([value.new_zeros(value[:1].shape), value], dim=0))
+        return motion._resample_cmd_plan(plan, factor)
+
+    step = largest_arm_joint_step(names, originals['position'].detach().cpu().numpy(),
+                                  measured_names, measured_positions)['step_rad']
+    factor = probe_retime_factor(step, target_rad, maximum)
+    while True:
+        retimed = retime_from_start(factor)
+        positions = retimed.position.detach().cpu().numpy()
+        witness = largest_arm_joint_step(names, positions, measured_names, measured_positions)
+        if witness['step_rad'] <= target_rad + 1e-6 or factor >= maximum:
+            return retimed, factor, witness
+        factor = min(maximum, factor + 1)
+
+
+def _exact_line_tolerance(payload, key, default, maximum):
+    try:
+        value = float(payload.get(key, default))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Probe exact-line {key} must be a number') from exc
+    if not 0. < value <= maximum:
+        raise ValueError(f'Probe exact-line {key} must be within (0, {maximum}]')
+    return value
+
+
+def probe_exact_line_target():
+    """Read the probe's FK-exact line request, or None for every other task.
+
+    The marker is written by the isolated rack probe around the A1 lowering. It
+    is deliberately stricter than the retime flag: the file must exist, be
+    enabled, and name the lowering phase, so a stale or unrelated evidence file
+    can never change another task's native planning.
+    """
+    evidence = os.environ.get('GENIE_EPISODE_EVIDENCE')
+    if not evidence:
+        return None
+    flag = Path(evidence) / PROBE_EXACT_LINE_FLAG
+    try:
+        payload = json.loads(flag.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'Unreadable {PROBE_EXACT_LINE_FLAG}') from exc
+    if not isinstance(payload, dict) or payload.get('enabled') is not True:
+        return None
+    phase = payload.get('phase')
+    if not isinstance(phase, str) or not phase.startswith('rack_probe_lower_A1'):
+        return None
+    return {
+        'position_tolerance_m': _exact_line_tolerance(
+            payload, 'position_tolerance_m',
+            PROBE_EXACT_LINE_DEFAULT_POSITION_TOL_M, .005),
+        'orientation_tolerance_rad': _exact_line_tolerance(
+            payload, 'orientation_tolerance_rad',
+            PROBE_EXACT_LINE_DEFAULT_ORIENTATION_TOL_RAD, .05),
+        'phase': phase,
+    }
+
+
+def exact_line_arm_side(arm):
+    """Decode the native arm argument without assuming one concrete spelling."""
+    if isinstance(arm, str):
+        value = arm.strip().lower()
+        if value in ('right', 'r', 'true', '1'):
+            return True
+        if value in ('left', 'l', 'false', '0'):
+            return False
+    elif isinstance(arm, bool):
+        return arm
+    elif isinstance(arm, (int, float)):
+        return bool(arm)
+    return None
+
+
+def exact_line_tool(motion, arm=None):
+    """Active gripper tool frame, matching the native planner's tool order."""
+    right = exact_line_arm_side(arm)
+    if right is None:
+        # The marker is armed only for this right-arm probe lowering; the native
+        # motion object also tracks the active side, so a missing arm argument
+        # must not silently fall back to the passive left tool.
+        right = bool(getattr(motion, '_active_is_right', True))
+    side = 'r' if right else 'l'
+    frames = list(getattr(getattr(motion, 'planner', None), 'tool_frames', None) or ())
+    preferred = f'gripper_{side}_center_link'
+    match = next((frame for frame in frames if f'gripper_{side}_' in frame), None)
+    return match or preferred, right
+
+
+def _native_array(value):
+    if value is None:
+        return None
+    import numpy as np
+
+    if hasattr(value, 'detach'):
+        value = value.detach()
+    if hasattr(value, 'cpu'):
+        value = value.cpu()
+    if hasattr(value, 'numpy'):
+        value = value.numpy()
+    try:
+        return np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pose_components(value):
+    """(position [N,3], quaternion wxyz [N,4]) from a native Pose or array."""
+    import numpy as np
+
+    position = _native_array(getattr(value, 'position', None))
+    quaternion = _native_array(getattr(value, 'quaternion', None))
+    if position is not None and quaternion is not None:
+        position, quaternion = position.reshape(-1, 3), quaternion.reshape(-1, 4)
+        if len(position) and len(position) == len(quaternion):
+            return position, quaternion
+    array = _native_array(value)
+    if array is not None and array.ndim >= 1 and array.shape[-1] == 7:
+        flat = array.reshape(-1, 7)
+        if np.isfinite(flat).all():
+            return flat[:, :3], flat[:, 3:7]
+    return None, None
+
+
+def goal_tool_target(goal, tool):
+    """Target pose of `tool`, in the same robot-base frame as native FK.
+
+    `follow_trajectory` calls `solve_pose` with a GoalToolPose whose tool poses
+    are already expressed in the planner's base frame, so a candidate's FK from
+    `planner.compute_kinematics` is directly comparable. Both a Pose-valued
+    mapping and a raw Pose/7-column array are accepted; an unavailable target is
+    returned as (None, None) and the caller rejects the plan instead of guessing.
+    """
+    get_link_pose = getattr(goal, 'get_link_pose', None)
+    if callable(get_link_pose):
+        if tool not in goal.tool_frames or goal.horizon != 1 or goal.num_goalset != 1:
+            return None, None
+        return _pose_components(get_link_pose(tool))
+
+    containers = []
+    for name in ('tool_poses', 'goal_tool_poses', 'poses', 'pose'):
+        value = getattr(goal, name, None)
+        if value is not None:
+            containers.append(value)
+    if isinstance(goal, dict):
+        containers.insert(0, goal)
+    for container in containers:
+        chosen = None
+        if isinstance(container, dict):
+            if tool in container:
+                chosen = container[tool]
+            else:
+                side = '_r_' if '_r_' in tool else '_l_' if '_l_' in tool else None
+                matches = [key for key in container
+                           if isinstance(key, str) and side and side in key]
+                if not matches:
+                    matches = [key for key in container
+                               if isinstance(key, str) and '_center_link' in key]
+                if len(matches) == 1:
+                    chosen = container[matches[0]]
+        elif isinstance(container, (list, tuple)):
+            frames = list(getattr(goal, 'ordered_tool_frames', None) or ())
+            if tool in frames and frames.index(tool) < len(container):
+                chosen = container[frames.index(tool)]
+            elif len(container) == 1:
+                chosen = container[0]
+        else:
+            chosen = container
+        if chosen is not None:
+            position, quaternion = _pose_components(chosen)
+            if position is not None:
+                return position, quaternion
+    return _pose_components(goal)
+
+
+def _tile_target(values, batch, seeds):
+    import numpy as np
+
+    array = np.asarray(values, dtype=float)
+    if array.ndim == 1:
+        array = array[None]
+    if len(array) == 1:
+        return np.repeat(array, batch * seeds, axis=0)
+    if len(array) == batch:
+        return np.repeat(array, seeds, axis=0)
+    if len(array) == batch * seeds:
+        return array
+    return None
+
+
+def pose_errors(fk_position, fk_quaternion, target_position, target_quaternion):
+    """Per-candidate position and geodesic orientation residual."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    fk_position = np.asarray(fk_position, dtype=float).reshape(-1, 3)
+    position_error = np.linalg.norm(fk_position - np.asarray(target_position, dtype=float).reshape(-1, 3), axis=1)
+    if target_quaternion is None:
+        return position_error, np.zeros(len(position_error))
+    fk_quaternion = np.asarray(fk_quaternion, dtype=float).reshape(-1, 4)
+    target_quaternion = np.asarray(target_quaternion, dtype=float).reshape(-1, 4)
+    actual = Rotation.from_quat(fk_quaternion[:, [1, 2, 3, 0]])
+    wanted = Rotation.from_quat(target_quaternion[:, [1, 2, 3, 0]])
+    return position_error, (wanted.inv() * actual).magnitude()
+
+
+def tool_pose_from_joints(motion, names, positions, tool):
+    """Native base-frame tool pose for a batch of joint vectors."""
+    import numpy as np
+    from curobo.types import JointState
+
+    positions = np.asarray(positions, dtype=np.float32)
+    if positions.ndim != 2 or not positions.size or not list(names):
+        return None, None
+    to_device = getattr(getattr(motion, 'tensor_args', None), 'to_device', None)
+    if to_device is not None:
+        tensor = to_device(positions)
+    else:
+        import torch
+        tensor = torch.as_tensor(positions)
+    joints = JointState.from_position(tensor, joint_names=list(names))
+    kinematics = motion.planner.compute_kinematics(joints)
+    pose = kinematics.tool_poses.get_link_pose(tool)
+    position, quaternion = _pose_components(pose)
+    if position is None or quaternion is None or len(position) != len(positions):
+        return None, None
+    return position, quaternion
+
+
+def select_exact_candidates(valid, position_error, orientation_error, config, distance=None):
+    """Choose the candidate whose own FK meets the requested TCP pose.
+
+    The native 'closest previous joint state' selection never optimises the
+    Cartesian residual, and the native solver only promises its 5 mm position
+    tolerance. This first requires the tight position and orientation tolerance;
+    among candidates that meet it, the one nearest the live joint state wins, so
+    an equally exact far branch can never replace the continuous local one just
+    for a micrometre of Cartesian error. It returns every row's best index even
+    when a row is not complete so the rejection can log the actual residual.
+    """
+    import numpy as np
+
+    valid = np.asarray(valid, dtype=bool)
+    position_error = np.asarray(position_error, dtype=float)
+    orientation_error = np.asarray(orientation_error, dtype=float)
+    if (valid.ndim != 2 or position_error.shape != valid.shape
+            or orientation_error.shape != valid.shape):
+        return None, None, None
+    eligible = valid & np.isfinite(position_error) & np.isfinite(orientation_error)
+    accepted = (eligible
+                & (position_error <= config['position_tolerance_m'] + 1e-12)
+                & (orientation_error <= config['orientation_tolerance_rad'] + 1e-12))
+    complete = accepted.any(axis=1)
+    if distance is not None:
+        distance = np.asarray(distance, dtype=float)
+    if distance is None or distance.shape != accepted.shape:
+        score = np.where(accepted, position_error + 1e-6 * orientation_error, np.inf)
+    else:
+        score = np.where(accepted, distance + 1e-6 * position_error, np.inf)
+    fallback = np.where(eligible, position_error + 1e-6 * orientation_error, np.inf)
+    # A complete row always selects an accepted candidate; an incomplete row
+    # keeps its best eligible candidate only so the rejection can log it.
+    best = np.where(complete, score.argmin(axis=1), fallback.argmin(axis=1))
+    return best, complete, accepted
+
+
+def exact_line_selection(motion, solver, result, goal, tool, config, fk=None, current=None):
+    """FK-score the native candidates of one waypoint against its target pose."""
+    import numpy as np
+
+    # `result.solution` is laid out in the solver's joint order (the same
+    # convention the project's direct IK planner uses); js_solution names are
+    # only a fallback for a solver result that does not expose them.
+    names = list(getattr(solver, 'joint_names', None)
+                 or getattr(getattr(result, 'js_solution', None), 'joint_names', None) or [])
+    positions = _native_array(getattr(result, 'solution', None))
+    if positions is None:
+        positions = _native_array(getattr(getattr(result, 'js_solution', None), 'position', None))
+    if positions is None or not names:
+        return {'failure': 'candidate_state_unavailable'}
+    if positions.ndim == 4 and positions.shape[1] == 1:
+        positions = positions[:, 0]
+    if positions.ndim == 2:
+        positions = positions[:, None, :]
+    if positions.ndim != 3 or positions.shape[-1] != len(names):
+        return {'failure': 'candidate_shape_unsupported'}
+    batch, seeds, dof = positions.shape
+    success = _native_array(getattr(result, 'success', None))
+    if success is None:
+        return {'failure': 'candidate_success_unavailable'}
+    success = np.asarray(success, dtype=bool)
+    if success.ndim == 3 and success.shape[-1] == 1:
+        success = success[..., 0]
+    if success.ndim == 1:
+        success = success[:, None]
+    if success.shape != (batch, seeds):
+        try:
+            success = np.broadcast_to(success.reshape(batch, -1), (batch, seeds)).copy()
+        except ValueError:
+            return {'failure': 'candidate_success_shape'}
+    target_position, target_quaternion = goal_tool_target(goal, tool)
+    if target_position is None:
+        return {'failure': 'goal_target_unavailable', 'tool': tool,
+                'goal_type': type(goal).__name__,
+                'goal_attributes': [name for name in (
+                    'tool_poses', 'goal_tool_poses', 'poses', 'pose',
+                    'ordered_tool_frames', 'num_goalset') if hasattr(goal, name)]}
+    target_position = _tile_target(target_position, batch, seeds)
+    if target_position is None:
+        return {'failure': 'goal_target_batch_mismatch', 'tool': tool,
+                'goal_type': type(goal).__name__}
+    if target_quaternion is not None:
+        target_quaternion = _tile_target(target_quaternion, batch, seeds)
+        if target_quaternion is None:
+            return {'failure': 'goal_target_batch_mismatch', 'tool': tool,
+                    'goal_type': type(goal).__name__}
+    flat = positions.reshape(batch * seeds, dof)
+    if fk is None:
+        fk_position, fk_quaternion = tool_pose_from_joints(motion, names, flat, tool)
+    else:
+        fk_position, fk_quaternion = fk(names, flat)
+    if fk_position is None or len(fk_position) != batch * seeds:
+        return {'failure': 'fk_unavailable'}
+    position_error, orientation_error = pose_errors(
+        fk_position, fk_quaternion, target_position, target_quaternion)
+    position_error = position_error.reshape(batch, seeds)
+    orientation_error = orientation_error.reshape(batch, seeds)
+    # Distance to the live state is only a tie-breaker among candidates that
+    # already meet the tight target tolerance; it never widens that tolerance.
+    distance = None
+    if current is not None:
+        reference = _native_array(getattr(current, 'position', None))
+        if reference is not None and reference.size and reference.shape[-1] == dof:
+            reference = reference.reshape(-1, dof)
+            if len(reference) == 1:
+                reference = np.repeat(reference, batch, axis=0)
+            if len(reference) == batch:
+                distance = np.abs(positions - reference[:, None, :]).max(axis=2)
+    best, complete, accepted = select_exact_candidates(
+        success, position_error, orientation_error, config, distance)
+    if best is None:
+        return {'failure': 'candidate_dimensions'}
+    return {'names': names, 'positions': positions, 'batch': batch, 'seeds': seeds,
+            'success': success, 'best': best, 'complete': complete, 'accepted': accepted,
+            'position_error': position_error, 'orientation_error': orientation_error,
+            'target_position': target_position.reshape(batch, seeds, 3),
+            'target_quaternion': (None if target_quaternion is None
+                                  else target_quaternion.reshape(batch, seeds, 4)),
+            'fk_position': fk_position.reshape(batch, seeds, 3),
+            'fk_quaternion': fk_quaternion.reshape(batch, seeds, 4)}
+
+
+def collapse_selected_candidate(result, selection):
+    """Replace the native seed set with the one FK-exact candidate per goal."""
+    import numpy as np
+    import torch
+    from curobo.types import JointState
+
+    positions = selection['positions']
+    indices = np.asarray(selection['best'], dtype=int)
+    batch = positions.shape[0]
+    chosen = positions[np.arange(batch), indices][:, None, :]
+    reference = getattr(getattr(result, 'js_solution', None), 'position', None)
+    if reference is None:
+        reference = getattr(result, 'solution', None)
+    device = getattr(reference, 'device', None)
+    dtype = getattr(reference, 'dtype', None)
+    tensor = torch.as_tensor(chosen, device=device, dtype=dtype or torch.float32)
+    result.js_solution = JointState.from_position(tensor, joint_names=selection['names'])
+    try:
+        # Keep both native result surfaces on the same single selected seed.
+        # Some cuRobo versions expose `solution` as a read-only property; the
+        # js_solution/vector pair above is what the native selector reads.
+        result.solution = tensor
+    except (AttributeError, TypeError, ValueError):
+        pass
+    success = getattr(result, 'success', None)
+    if success is not None:
+        # One seed remains per goal, and it is the accepted exact candidate.
+        result.success = success.new_tensor(np.asarray(selection['complete'])[:, None])
+    return result
+
+
+def exact_line_selection_witness(selection, waypoint, config, tool, retry_used, previous_position=None):
+    """Per-waypoint FK position and lateral residual for the evidence log."""
+    import numpy as np
+
+    rows, targets = [], []
+    best, complete = selection['best'], selection['complete']
+    position_error = selection['position_error']
+    orientation_error = selection['orientation_error']
+    batch = selection['batch']
+    for row in range(batch):
+        index = int(best[row])
+        requested = selection['target_position'][row, 0]
+        quaternion = selection['target_quaternion'][row, 0] if selection['target_quaternion'] is not None else None
+        actual = selection['fk_position'][row, index]
+        error = actual - requested
+        lateral = axial = None
+        if previous_position is not None:
+            direction = requested - np.asarray(previous_position, dtype=float)
+            length = float(np.linalg.norm(direction))
+            if length > 1e-9:
+                unit = direction / length
+                axial = float(error @ unit)
+                lateral = float(np.linalg.norm(error - axial * unit))
+        rows.append({
+            'waypoint': int(waypoint), 'row': int(row), 'tool': tool,
+            'native_successes': int(selection['success'][row].sum()),
+            'selected_seed': index,
+            'requested_position': [float(value) for value in requested],
+            'fk_position': [float(value) for value in actual],
+            'position_error_m': float(position_error[row, index]),
+            'orientation_error_rad': float(orientation_error[row, index]),
+            'lateral_error_m': lateral, 'axial_error_m': axial,
+            'position_tolerance_m': config['position_tolerance_m'],
+            'orientation_tolerance_rad': config['orientation_tolerance_rad'],
+            'frame': 'robot_base', 'exact': bool(complete[row]),
+            'retry_used': bool(retry_used),
+        })
+        targets.append({
+            'waypoint': int(waypoint), 'row': int(row), 'tool': tool,
+            'position': [float(value) for value in requested],
+            'quaternion': None if quaternion is None else [float(value) for value in quaternion],
+        })
+    return rows, targets
+
+
+def exact_line_plan_witness(motion, plan, tool, targets, config, fk=None):
+    """Measure the actual native joint plan's FK against the requested line.
+
+    The first planned point is excluded from the lateral gate: the probe retime
+    may prepend the live measured joint state, whose encoder FK is not the
+    commanded target pose. Every IK waypoint was already gated by its own FK at
+    solve time; this witness additionally proves the dispatched joint path stays
+    on the commanded segment and reaches its endpoint.
+    """
+    import numpy as np
+
+    names = list(getattr(plan, 'joint_names', None) or ())
+    positions = _native_array(getattr(plan, 'position', None))
+    if positions is None or positions.ndim != 2 or not names or not targets:
+        return {'passed': False, 'reason': 'plan_unavailable', 'points': 0}
+    if fk is None:
+        fk_position, fk_quaternion = tool_pose_from_joints(motion, names, positions, tool)
+    else:
+        fk_position, fk_quaternion = fk(names, positions)
+    if fk_position is None or len(fk_position) != len(positions):
+        return {'passed': False, 'reason': 'plan_fk_unavailable', 'points': int(len(positions))}
+    endpoint = np.asarray(targets[-1]['position'], dtype=float)
+    endpoint_quaternion = targets[-1].get('quaternion')
+    endpoint_quaternion = (None if endpoint_quaternion is None
+                           else np.asarray(endpoint_quaternion, dtype=float)[None])
+    endpoint_error, endpoint_angle = pose_errors(
+        fk_position[-1:], fk_quaternion[-1:], endpoint[None], endpoint_quaternion)
+    start = np.asarray(targets[0]['position'], dtype=float)
+    direction = endpoint - start
+    length = float(np.linalg.norm(direction))
+    if length < 1e-9:
+        lateral = np.linalg.norm(fk_position - endpoint, axis=1)
+        axial = np.zeros(len(fk_position))
+    else:
+        unit = direction / length
+        relative = fk_position - start
+        axial = relative @ unit
+        lateral = np.linalg.norm(relative - axial[:, None] * unit, axis=1)
+    gate = slice(1, None) if len(lateral) > 1 else slice(0, None)
+    gated_lateral = lateral[gate]
+    gated_axial = axial[gate]
+    overrun = float(max(0., float(gated_axial.max()) - length)) if length else 0.
+    undershoot = float(max(0., -float(gated_axial.min())))
+    limit = config['position_tolerance_m']
+    passed = (float(endpoint_error[0]) <= limit
+              and float(endpoint_angle[0]) <= config['orientation_tolerance_rad']
+              and (not len(gated_lateral) or float(gated_lateral.max()) <= limit))
+    stride = max(1, int(math.ceil(len(positions) / PROBE_EXACT_LINE_WITNESS_LIMIT)))
+    samples = [{
+        'index': int(index), 'fk_position': [float(value) for value in fk_position[index]],
+        'axial_m': float(axial[index]), 'lateral_m': float(lateral[index]),
+    } for index in range(0, len(positions), stride)]
+    return {
+        'passed': bool(passed), 'points': int(len(positions)),
+        'endpoint_position_error_m': float(endpoint_error[0]),
+        'endpoint_orientation_error_rad': float(endpoint_angle[0]),
+        'max_lateral_m': float(gated_lateral.max()) if len(gated_lateral) else 0.,
+        'axial_overrun_m': overrun, 'axial_undershoot_m': undershoot,
+        'segment_length_m': length,
+        'position_tolerance_m': limit,
+        'orientation_tolerance_rad': config['orientation_tolerance_rad'],
+        'frame': 'robot_base',
+        'line_start': [float(value) for value in start],
+        'line_end': [float(value) for value in endpoint],
+        'samples': samples, 'reason': None if passed else 'exact_line_plan_off_target',
+    }
+
+
+def exact_line_endpoint_witness(motion, plan, tool, target, config):
+    """Re-check the final dispatched (possibly retimed) plan's endpoint."""
+    import numpy as np
+
+    names = list(getattr(plan, 'joint_names', None) or ())
+    positions = _native_array(getattr(plan, 'position', None))
+    if positions is None or positions.ndim != 2 or not names or target is None:
+        return {'passed': False, 'reason': 'endpoint_unavailable'}
+    fk_position, fk_quaternion = tool_pose_from_joints(motion, names, positions[-1:], tool)
+    if fk_position is None:
+        return {'passed': False, 'reason': 'endpoint_fk_unavailable'}
+    quaternion = target.get('quaternion')
+    quaternion = None if quaternion is None else np.asarray(quaternion, dtype=float)[None]
+    position_error, orientation_error = pose_errors(
+        fk_position, fk_quaternion, np.asarray(target['position'], dtype=float)[None], quaternion)
+    passed = (float(position_error[0]) <= config['position_tolerance_m']
+              and float(orientation_error[0]) <= config['orientation_tolerance_rad'])
+    return {'passed': bool(passed), 'position_error_m': float(position_error[0]),
+            'orientation_error_rad': float(orientation_error[0]),
+            'fk_position': [float(value) for value in fk_position[0]],
+            'requested_position': [float(value) for value in target['position']],
+            'reason': None if passed else 'exact_line_retimed_endpoint_off_target'}
+
+
+def enforce_exact_line(motion, solver, solve, args, options, result, tool, config,
+                       waypoint, allow_retry, retry_filter=None, fk=None):
+    """FK-select the exact candidate, with one bounded tight-tolerance retry.
+
+    The native solver's own stopping tolerance is the root cause of r18's
+    residual, so a selection gate alone would reject every plan without ever
+    giving the solver a chance to reach the target. When no continuous candidate
+    meets the tight tolerance, run exactly one more native solve from the live
+    joint state with the position/orientation tolerance temporarily tightened
+    (all other native settings restored afterwards), then FK-select again.
+    """
+    goal = args[0] if args else options.get('goal', options.get('goal_tool_pose'))
+    failures = []
+    retry_used = False
+    retry_settings = None
+    retry_cause = None
+    current = options.get('current_state')
+    selection = exact_line_selection(motion, solver, result, goal, tool, config,
+                                     fk=fk, current=current)
+    if selection.get('failure') is not None or not bool(selection['complete'].all()):
+        if allow_retry:
+            retry_used = True
+            if selection.get('failure') is not None:
+                retry_cause = {'reason': selection['failure']}
+            else:
+                retry_cause = {
+                    'reason': 'candidate_off_target',
+                    'best_position_error_m': max(
+                        float(selection['position_error'][row, int(selection['best'][row])])
+                        for row in range(selection['batch'])),
+                }
+            settings = getattr(solver, 'config', None)
+            saved = {}
+            retry_settings = {}
+            for name, key in (('position_tolerance', 'position_tolerance_m'),
+                              ('orientation_tolerance', 'orientation_tolerance_rad')):
+                value = getattr(settings, name, None) if settings is not None else None
+                saved[name] = value
+                if value is not None:
+                    try:
+                        setattr(settings, name, min(float(value), config[key]))
+                        retry_settings[name] = float(getattr(settings, name))
+                    except (AttributeError, TypeError, ValueError):
+                        retry_settings[name] = None
+            retry = None
+            try:
+                retry = solve_from_local_joint_seed(solver, solve, args, options)
+            except Exception as error:
+                failures.append({'waypoint': int(waypoint), 'reason': 'exact_retry_failed',
+                                 'error': f'{type(error).__name__}: {error}'})
+            finally:
+                if settings is not None:
+                    for name, value in saved.items():
+                        if value is not None:
+                            try:
+                                setattr(settings, name, value)
+                            except (AttributeError, TypeError, ValueError):
+                                pass
+            if retry is not None:
+                if retry_filter is not None:
+                    retry_filter(retry, options.get('current_state'))
+                candidate = exact_line_selection(motion, solver, retry, goal, tool, config,
+                                                 fk=fk, current=current)
+                if candidate.get('failure') is None:
+                    result, selection = retry, candidate
+                else:
+                    entry = {'waypoint': int(waypoint), 'retry_used': True,
+                             'reason': candidate['failure']}
+                    entry.update({key: value for key, value in candidate.items()
+                                  if key in ('tool', 'goal_type', 'goal_attributes',
+                                             'target_count')})
+                    failures.append(entry)
+    if selection.get('failure') is not None:
+        if not any(item['waypoint'] == int(waypoint) for item in failures):
+            entry = {'waypoint': int(waypoint), 'reason': selection['failure']}
+            entry.update({key: value for key, value in selection.items()
+                          if key in ('tool', 'goal_type', 'goal_attributes',
+                                     'target_count')})
+            failures.append(entry)
+        return {'result': result, 'retry_used': retry_used, 'selection': None,
+                'retry_settings': retry_settings, 'retry_cause': retry_cause,
+                'failures': failures}
+    if not bool(selection['complete'].all()):
+        best_errors = [float(selection['position_error'][row, int(selection['best'][row])])
+                       for row in range(selection['batch'])]
+        failures.append({'waypoint': int(waypoint), 'reason': 'exact_candidate_unavailable',
+                         'retry_used': retry_used,
+                         'best_position_error_m': max(best_errors) if best_errors else None,
+                         'position_tolerance_m': config['position_tolerance_m']})
+        return {'result': result, 'retry_used': retry_used, 'selection': selection,
+                'retry_settings': retry_settings, 'retry_cause': retry_cause,
+                'failures': failures}
+    return {'result': collapse_selected_candidate(result, selection),
+            'retry_used': retry_used, 'selection': selection,
+            'retry_settings': retry_settings, 'retry_cause': retry_cause,
+            'failures': failures}
+
 
 def record_render_sample(world):
     """Observe live and rendered wrists after rendering; never set a body pose."""
@@ -493,17 +1223,73 @@ def install():
         return result
     CuroboMotion._extract_cached_obstacles=extract_physical_world
     original_motion_init=CuroboMotion.__init__
+    # The full isolated centrifuge scene exposes 47 planner meshes
+    # (collection-runs/centrifuge-cycle-v2-t1: server_1.log "Processing mesh 47/47"
+    # and evidence/planner-geometry-policy.json retained_obstacle_paths), but native
+    # CuroboMotion.__init__ hardcodes n_obstacle_mesh=30 and loads the scene inside
+    # that same constructor. Widen only the mesh cache, only for this exact scene,
+    # for the duration of the native constructor, then restore its class descriptor.
+    CENTRIFUGE_SCENE='/World/Objects/centrifuge/entity'
+    CENTRIFUGE_PLANNER_MESH_CACHE=64
+
+    def full_centrifuge_scene(stage):
+        return bool(stage) and all(stage.GetPrimAtPath(path) for path in
+            (CENTRIFUGE_SCENE,CENTRIFUGE_SCENE+'/lid_joint',CENTRIFUGE_SCENE+'/rotor_joint'))
+
+    def centrifuge_mesh_cache_guard():
+        if not full_centrifuge_scene(omni.usd.get_context().get_stage()):return None
+        from curobo.motion_planner import MotionPlannerCfg
+        descriptor=MotionPlannerCfg.__dict__.get('create')
+        original_create=getattr(MotionPlannerCfg,'create')
+        creates=[]
+        def create_with_mesh_cache(*create_args,**create_options):
+            cache=create_options.get('collision_cache')
+            if isinstance(cache,dict) and isinstance(cache.get('mesh'),int):
+                widened=dict(cache);native_mesh=widened['mesh']
+                widened['mesh']=max(native_mesh,CENTRIFUGE_PLANNER_MESH_CACHE)
+                create_options['collision_cache']=widened
+                creates.append({'native_mesh_cache':native_mesh,'mesh_cache':widened['mesh'],
+                    'obb_cache_unchanged':True,
+                    'native_obb_cache':cache.get('obb',cache.get('cuboid',cache.get('primitive'))),
+                    'forwarded_obb_cache':widened.get('obb',widened.get('cuboid',widened.get('primitive')))})
+            return original_create(*create_args,**create_options)
+        MotionPlannerCfg.create=create_with_mesh_cache
+        def restore():
+            # Descriptor first: evidence failures must never leave the class patched.
+            if descriptor is None:del MotionPlannerCfg.create
+            else:setattr(MotionPlannerCfg,'create',descriptor)
+            evidence=os.environ.get('GENIE_EPISODE_EVIDENCE')
+            if not creates or not evidence:return
+            try:
+                cached=getattr(CuroboMotion,'cached_obstacle_info',{}) or {}
+                policy={'scene':CENTRIFUGE_SCENE,'scene_gate_joints':['lid_joint','rotor_joint'],
+                    'native_default_mesh_cache':creates[0]['native_mesh_cache'],
+                    'mesh_cache_capacity':CENTRIFUGE_PLANNER_MESH_CACHE,
+                    'scene_mesh_obstacles':sum(info.get('type')=='mesh' for info in cached.values()
+                        if isinstance(info,dict)),
+                    'obb_cache_modified':False,'class_descriptor_restored':True,
+                    'planner_creates':creates}
+                path=Path(evidence)/'planner-mesh-cache-policy.json'
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(json.dumps(policy,indent=2))
+            except OSError:pass
+        return restore
+
     def motion_init(self,*args,**kwargs):
-        if os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':
-            from server.motion_generator.motion_gen_reacher import BatchMotionPlanner
-            warmup=BatchMotionPlanner.warmup
-            def pilot_warmup(planner,*unused,**options):
-                # Let cuRobo build its CUDA graphs on the first real motion.
-                return None
-            BatchMotionPlanner.warmup=pilot_warmup
-            try:original_motion_init(self,*args,**kwargs)
-            finally:BatchMotionPlanner.warmup=warmup
-        else:original_motion_init(self,*args,**kwargs)
+        restore=centrifuge_mesh_cache_guard()
+        try:
+            if os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':
+                from server.motion_generator.motion_gen_reacher import BatchMotionPlanner
+                warmup=BatchMotionPlanner.warmup
+                def pilot_warmup(planner,*unused,**options):
+                    # Let cuRobo build its CUDA graphs on the first real motion.
+                    return None
+                BatchMotionPlanner.warmup=pilot_warmup
+                try:original_motion_init(self,*args,**kwargs)
+                finally:BatchMotionPlanner.warmup=warmup
+            else:original_motion_init(self,*args,**kwargs)
+        finally:
+            if restore:restore()
         self.max_attempts=int(os.environ.get('GENIE_PLANNER_MAX_ATTEMPTS','8'))
         self.plan_config.max_attempts=self.max_attempts
         self._reach_settle_max_delay_s=2.0
@@ -686,6 +1472,25 @@ def install():
             seed_attempts = 0
             waypoint_solves = 0
             first_unsolved = None
+            # Probe-only narrow stage marker. Unset for every other task, so the
+            # native planning path is byte-for-byte unchanged there.
+            exact = probe_exact_line_target()
+            exact_tool = None
+            exact_waypoints = []
+            exact_targets = []
+            exact_failures = []
+            exact_retries = 0
+            exact_plan = None
+            exact_endpoint = None
+            exact_retry_settings = None
+            exact_retry_causes = []
+            if exact is not None:
+                arm = kwargs.get('arm')
+                if arm is None:
+                    arm = kwargs.get('is_right')
+                if arm is None and len(args) > 2:
+                    arm = args[2]
+                exact_tool, _ = exact_line_tool(self, arm)
 
             def filter_local(result, current):
                 nonlocal rejected_candidates
@@ -702,9 +1507,13 @@ def install():
 
             def solve_continuous(*call_args, **call_kwargs):
                 nonlocal seed_attempts, waypoint_solves, first_unsolved
+                nonlocal exact_retries, exact_retry_settings
                 result = solve(*call_args, **call_kwargs)
                 current = call_kwargs.get('current_state')
                 if current is None:
+                    if exact is not None:
+                        exact_failures.append({'waypoint': int(waypoint_solves),
+                                               'reason': 'current_state_unavailable'})
                     return result
                 waypoint = waypoint_solves
                 waypoint_solves += 1
@@ -719,10 +1528,32 @@ def install():
                             'seeded_continuous_wrist_successes': seeded_retained,
                             'attempt_in_local_plan': seed_attempts}) + '\n')
                     if seeded_retained:
-                        return retry
+                        result = retry
+                        retained = seeded_retained
                 if not retained and first_unsolved is None:
                     first_unsolved = {'waypoint': waypoint, 'native_ik_solutions': raw,
                                       'joint_filtered_solutions': retained}
+                if exact is not None:
+                    outcome = enforce_exact_line(
+                        self, solver, solve, call_args, call_kwargs, result, exact_tool,
+                        exact, waypoint,
+                        allow_retry=exact_retries < PROBE_EXACT_LINE_MAX_RETRIES,
+                        retry_filter=filter_local)
+                    exact_retries += int(outcome['retry_used'])
+                    if outcome.get('retry_settings') is not None:
+                        exact_retry_settings = outcome['retry_settings']
+                    if outcome.get('retry_cause') is not None:
+                        exact_retry_causes.append(
+                            {'waypoint': int(waypoint), **outcome['retry_cause']})
+                    exact_failures.extend(outcome['failures'])
+                    if outcome['selection'] is not None:
+                        previous = exact_targets[-1]['position'] if exact_targets else None
+                        rows, targets = exact_line_selection_witness(
+                            outcome['selection'], waypoint, exact, exact_tool,
+                            outcome['retry_used'], previous)
+                        exact_waypoints.extend(rows)
+                        exact_targets.extend(targets)
+                    result = outcome['result']
                 return result
 
             solver.solve_pose = solve_continuous
@@ -733,13 +1564,20 @@ def install():
             plan = self.cmd_plan
             witness = {}
             retimed_factor = 1.
+            probe_step = 0.
             if self.success and plan is not None:
                 measured = to_numpy(physics.get_joint_positions(self.robot, as_torch=False)).reshape(-1)
                 names = physics.get_dof_names(self.robot)
                 plan_positions = to_numpy(plan.position)
                 witness = largest_arm_joint_step(plan.joint_names, plan_positions, names, measured)
+                if exact is not None:
+                    # Measure the path the native follower actually built, before
+                    # retiming changes only its time parametrisation.
+                    exact_plan = exact_line_plan_witness(
+                        self, plan, exact_tool, exact_targets, exact)
                 stage = omni.usd.get_context().get_stage()
                 top_balance = bool(stage and stage.GetPrimAtPath(balance_path+'/door_top'))
+                probe_step = probe_retime_step()
                 # A valid Cartesian branch can still exceed the archived G2
                 # joint velocity limit within a single 120 Hz drive interval.
                 # Increase its duration before dispatch on the same joint path.
@@ -749,13 +1587,65 @@ def install():
                     plan_positions = to_numpy(self.cmd_plan.position)
                     witness = largest_arm_joint_step(plan.joint_names, plan_positions, names, measured)
                     witness['weighing_command_rate_passed'] = witness['step_rad'] <= .040 + 1e-6
+                elif 0. < probe_step < witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD:
+                    # Probe-scoped slowdown: resample the native joint plan itself so
+                    # the drives receive the slower command, not just more waypoints.
+                    # The native resampler follows only the plan's own waypoints, so
+                    # the live measured start is prepended first; otherwise the first
+                    # command keeps its full measured->waypoint step at any factor.
+                    plan, retimed_factor, witness = probe_retimed_plan(
+                        self, plan, names, measured, probe_step)
+                    self.cmd_plan = plan
+                    plan_positions = to_numpy(plan.position)
+                if probe_step > 0.:
+                    witness['probe_retime_target_rad'] = probe_step
+                    witness['probe_retime_passed'] = witness['step_rad'] <= probe_step + 1e-6
                 if strict_wrist:
                     witness['coupled_wrist_passed'] = bool(g2_coupled_wrist_mask(plan.joint_names, plan_positions).all())
+                if exact is not None:
+                    exact_endpoint = exact_line_endpoint_witness(
+                        self, plan, exact_tool,
+                        exact_targets[-1] if exact_targets else None, exact)
             passed = bool(witness) and witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD
             passed = passed and witness.get('coupled_wrist_passed', True)
             passed = passed and witness.get('weighing_command_rate_passed', True)
+            passed = passed and witness.get('probe_retime_passed', True)
+            exact_passed = True
+            if exact is not None:
+                # Fail closed: no exact target, a missing per-waypoint FK answer,
+                # or a plan/retimed endpoint that does not reach the requested
+                # pose all keep the joint plan from being dispatched.
+                exact_passed = (bool(exact_plan and exact_plan.get('passed'))
+                                and bool(exact_endpoint and exact_endpoint.get('passed'))
+                                and not exact_failures)
+                witness['exact_line'] = {
+                    'armed': True, 'phase': exact['phase'], 'tool': exact_tool,
+                    'position_tolerance_m': exact['position_tolerance_m'],
+                    'orientation_tolerance_rad': exact['orientation_tolerance_rad'],
+                    'retries': exact_retries, 'waypoint_count': len(exact_targets),
+                    'retry_solver_tolerances': exact_retry_settings,
+                    'retry_causes': exact_retry_causes,
+                    'failures': exact_failures,
+                    'plan': None if exact_plan is None else {
+                        key: value for key, value in exact_plan.items() if key != 'samples'},
+                    'retimed_endpoint': exact_endpoint,
+                    'passed': bool(exact_passed),
+                }
+                with (journal_path.parent / 'probe-exact-line.jsonl').open('a') as stream:
+                    sim_time = float(World.instance().current_time)
+                    for row in exact_waypoints[:PROBE_EXACT_LINE_WITNESS_LIMIT]:
+                        stream.write(json.dumps({**row, 'stage': 'ik', 'sim_time': sim_time}) + '\n')
+                    stream.write(json.dumps({
+                        'stage': 'plan', 'sim_time': sim_time, 'phase': exact['phase'],
+                        'tool': exact_tool, 'retries': exact_retries,
+                        'retry_solver_tolerances': exact_retry_settings,
+                        'retry_causes': exact_retry_causes,
+                        'waypoint_count': len(exact_targets), 'failures': exact_failures,
+                        'plan': exact_plan, 'retimed_endpoint': exact_endpoint,
+                        'passed': bool(exact_passed)}) + '\n')
+            passed = passed and exact_passed
             record = {'passed': passed, **witness, 'limit_rad': MAX_LOCAL_ARM_JOINT_STEP_RAD,
-                      'retimed_factor': retimed_factor,
+                      'retimed_factor': retimed_factor, 'retime_target_rad': probe_step or None,
                       'ik_candidates_rejected_by_continuity': rejected_candidates,
                       'local_seed_attempts': seed_attempts, 'first_unsolved_waypoint': first_unsolved,
                       'sim_time': float(World.instance().current_time)}
@@ -1119,6 +2009,136 @@ def install():
             if not hasattr(self,'_project_track_file'):
                 self._project_track_file=(journal_path.parent/'object-physics-120hz.jsonl').open('a',buffering=1)
             self.data_to_send={'success':True,'tracked':list(paths)+(['tcp'] if tcp_arm else [])};return
+        if name=='ProjectCentrifugeRotorDrive':
+            root=cfg.get('root');joint_path=cfg.get('joint');action=cfg.get('action')
+            expected='/World/Objects/centrifuge/entity'
+            if root!=expected or joint_path!=expected+'/rotor_joint':
+                raise ValueError('Centrifuge rotor drive is bound to the task centrifuge rotor joint')
+            if action not in ('drive','stop','hold','status'):
+                raise ValueError('Unknown centrifuge rotor drive action')
+            stage=omni.usd.get_context().get_stage()
+            joint=stage.GetPrimAtPath(joint_path)
+            if not joint or not joint.IsA(UsdPhysics.RevoluteJoint):
+                raise ValueError('Centrifuge rotor joint is not a revolute joint')
+            rotor_path=root+'/rotor'
+            joint_api=UsdPhysics.RevoluteJoint(joint)
+            body0=[str(target) for target in joint_api.GetBody0Rel().GetTargets()]
+            body1=[str(target) for target in joint_api.GetBody1Rel().GetTargets()]
+            axis=str(joint_api.GetAxisAttr().Get())
+            if body0!=[root] or body1!=[rotor_path] or axis!='Z':
+                raise ValueError('Centrifuge rotor joint does not match the task binding')
+
+            def bounded(key, default, lower, upper):
+                value=cfg.get(key,default)
+                if (not isinstance(value,(int,float)) or isinstance(value,bool)
+                        or not np.isfinite(value)):
+                    raise ValueError('Invalid centrifuge rotor drive '+key)
+                value=float(value)
+                if not lower<=value<=upper:
+                    raise ValueError('Centrifuge rotor drive '+key+' is outside its fixed range')
+                return value
+
+            stiffness=0.;damping=0.;max_force=0.;target_velocity=0.;target_angle=None
+            hold_mode=None
+            # UsdPhysics angular drive targets use degrees (position) and
+            # degrees/second (velocity), the same convention as joint limits.
+            if action=='drive':
+                velocity=cfg.get('velocity_deg_s')
+                if (not isinstance(velocity,(int,float)) or isinstance(velocity,bool)
+                        or not np.isfinite(velocity) or not 0.<velocity<=180.):
+                    raise ValueError('Centrifuge rotor drive needs a fixed forward velocity')
+                damping=bounded('damping',.8,.05,5.)
+                max_force=bounded('max_force_nm',2.,.05,5.)
+                target_velocity=float(velocity)
+            elif action=='stop':
+                damping=bounded('damping',.8,.05,5.)
+                max_force=bounded('max_force_nm',2.,.05,5.)
+            elif action=='hold':
+                # The native joint observation wraps at +-180 deg, so a
+                # stiffness position target cannot be authored safely after
+                # an accumulated rotation.  Hold is a zero-velocity brake.
+                hold_mode='zero_velocity_brake'
+                damping=bounded('damping',.8,.05,5.)
+                max_force=bounded('max_force_nm',2.,.05,5.)
+
+            def pose(path):
+                position,quaternion=self._get_object_pose(path)
+                matrix=np.eye(4)
+                matrix[:3,3]=to_numpy(position)
+                matrix[:3,:3]=Rotation.from_quat(to_numpy(quaternion)[[1,2,3,0]]).as_matrix()
+                return matrix
+
+            try:
+                sim_time=float(self.get_current_simulation_time())
+                angle=centrifuge_relative_angle_deg(pose(root),pose(rotor_path))
+                if action=='status':
+                    actual={}
+                    if joint.HasAPI(UsdPhysics.DriveAPI,'angular'):
+                        drive=UsdPhysics.DriveAPI(joint,'angular')
+                        for key,getter in (
+                                ('stiffness',drive.GetStiffnessAttr),
+                                ('damping',drive.GetDampingAttr),
+                                ('max_force_nm',drive.GetMaxForceAttr),
+                                ('target_velocity_deg_s',drive.GetTargetVelocityAttr),
+                                ('target_position_deg',drive.GetTargetPositionAttr)):
+                            attr=getter()
+                            value=None if attr is None else attr.Get()
+                            actual[key]=None if value is None else float(value)
+                        type_attr=drive.GetTypeAttr()
+                        actual['type']=None if type_attr is None or type_attr.Get() is None else str(type_attr.Get())
+                    self.data_to_send={'success':True,'action':'status','root':root,
+                        'joint':joint_path,'sim_time_s':sim_time,'rotor_angle_deg':angle,
+                        'drive':actual,'physical_key_pressed':False}
+                    return
+                if target_angle is None:
+                    target_angle=angle
+                drive=UsdPhysics.DriveAPI.Apply(joint,'angular')
+                drive.CreateTypeAttr().Set('force')
+                drive.CreateStiffnessAttr().Set(stiffness)
+                drive.CreateDampingAttr().Set(damping)
+                drive.CreateMaxForceAttr().Set(max_force)
+                drive.CreateTargetVelocityAttr().Set(target_velocity)
+                drive.CreateTargetPositionAttr().Set(float(target_angle))
+                actual={
+                    'type':str(drive.GetTypeAttr().Get()),
+                    'stiffness':float(drive.GetStiffnessAttr().Get()),
+                    'damping':float(drive.GetDampingAttr().Get()),
+                    'max_force_nm':float(drive.GetMaxForceAttr().Get()),
+                    'target_velocity_deg_s':float(drive.GetTargetVelocityAttr().Get()),
+                    'target_position_deg':float(drive.GetTargetPositionAttr().Get()),
+                    'hold_mode':hold_mode,
+                }
+                expected={'type':'force','stiffness':stiffness,'damping':damping,
+                          'max_force_nm':max_force,'target_velocity_deg_s':float(target_velocity),
+                          'target_position_deg':float(target_angle)}
+                success=all(actual[key]==value if key=='type' else np.isclose(actual[key],value,atol=1e-6)
+                            for key,value in expected.items())
+                session=dict(getattr(self,'_project_centrifuge_rotor',{}) or {})
+                session.update({'mode':action,'sim_time_s':sim_time,'angle_deg':angle,
+                                'target_velocity_deg_s':actual['target_velocity_deg_s'],
+                                'target_position_deg':actual['target_position_deg'],
+                                'hold_mode':hold_mode,'joint':joint_path})
+                if action=='drive':
+                    session['drive_start_sim_time_s']=sim_time
+                    session['drive_start_angle_deg']=angle
+                elif action=='stop':
+                    session['stop_sim_time_s']=sim_time
+                    session['stop_angle_deg']=angle
+                self._project_centrifuge_rotor=session
+                row={'sim_time_s':sim_time,'action':action,'root':root,'joint':joint_path,
+                     'angle_deg':angle,'drive':actual,'success':bool(success),
+                     'hold_mode':hold_mode,'physical_key_pressed':False}
+                with (journal_path.parent/'centrifuge-rotor-commands.jsonl').open('a') as stream:
+                    stream.write(json.dumps(row)+'\n')
+                self.data_to_send={'success':bool(success),'action':action,'root':root,
+                    'joint':joint_path,'sim_time_s':sim_time,'rotor_angle_deg':angle,
+                    'drive':actual,'expected':expected,'hold_mode':hold_mode,
+                    'physical_key_pressed':False,'start_input':None if action=='status' else
+                    'controlled_simulation_command'}
+            except Exception as exc:
+                self.data_to_send={'success':False,'action':action,'root':root,
+                    'joint':joint_path,'error':repr(exc)}
+            return
         if name=='ProjectGripperCollisionBounds':
             side={'left':'l','right':'r'}[cfg['arm']]
             stage=omni.usd.get_context().get_stage()

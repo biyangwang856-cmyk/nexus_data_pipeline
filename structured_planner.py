@@ -112,6 +112,35 @@ class StructuredPlanner:
                     f' When cap_pen_stable is absent wait_stable with object={pen}, '
                     'then verify_task. Omit only operations whose corresponding facts are already achieved.'
                 )
+            if self.spec['template']=='centrifuge_cycle':
+                status=[]
+                if 'centrifuge:open' in facts and 'centrifuge:closed' not in facts:
+                    status.append('The lid is open.')
+                elif 'centrifuge:closed' in facts:
+                    status.append('The lid is closed.')
+                if 'centrifuge:loaded' in facts:
+                    status.append('tube_0 was measured in its rotor slot.')
+                if 'centrifuge:run_complete' not in facts:
+                    status.append('The requested run has not completed: close the lid if open, press '
+                                  'start, and wait_centrifuge.')
+                elif 'centrifuge:ran' not in facts:
+                    status.append('The wait completed but no rotor rotation was recorded. Final '
+                                  'verification will fail until the rotor is actually driven; still '
+                                  'reopen the lid, return tube_0 to rack_slot_front, and verify_task.')
+                else:
+                    status.append('Rotor rotation was recorded.')
+                if 'centrifuge:returned' in facts:
+                    if self.spec.get('close_lid_at_end') and 'centrifuge:closed' not in facts:
+                        status.append('The specified tube is returned; close the lid with close_centrifuge_lid and finish with verify_task.')
+                    else:
+                        status.append('The specified tube is returned; finish with verify_task.')
+                else:
+                    if self.spec.get('close_lid_at_end'):
+                        status.append('Return the same tube_0 to rack_slot_front, close the lid with close_centrifuge_lid, and finish with verify_task.')
+                    else:
+                        status.append('Return the same tube_0 to rack_slot_front before verify_task.')
+                status.append('Omit only operations whose facts are already achieved.')
+                context['reference_strategy']=' '.join(status)
             context['output_example']={**example,'steps':[]}
         prompt=('Produce an executable JSON skill plan for ONLY the task and scene in this context; other tasks in the user request have separate episodes. Use only this registry, the exact object IDs, role bindings, and named geometry targets. '
             'The executor runs your steps in their supplied order. Do not return a task-name selector or executable code. '
