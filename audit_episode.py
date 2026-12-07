@@ -217,7 +217,7 @@ def audit(run):
             and all(digest(folder/name)==sha for name,sha in manifest['files'].items()))
         preflight=run/'evidence/scene-physics-preflight.json'
         checks['scene_initial_support_and_stability']=preflight.is_file() and read_json(preflight).get('passed') is True
-        if launch['robot_id'] == 'g2crsb90d' and checks['task_success']:
+        if launch['robot_id'] in ('g2crsb90d', 'g2crsb_o6', 'g2crsb_o6_v2') and checks['task_success']:
             try:
                 continuity = g2_arm_command_continuity(run, commands if checks['actual_controls_saved'] else [], ts,
                     enforce_coupled_wrist=bool(launch.get('strict_g2_coupled_wrist')))
@@ -238,6 +238,7 @@ def audit(run):
         modules=[e for e in events if e['phase']=='skill_modules_loaded']
         names=['robot_adapters','skill_registry','task_geometry','skill_executor','structured_planner','qwen_backend']
         if request.get('task_id')=='weigh_medicine_vial':names.append('balance_skills')
+        if request.get('task_id')=='centrifuge_cycle':names.append('centrifuge_skills')
         names.extend(name for name in ['skill_recovery','goal_composition','skill_capabilities','hinge_fixture']
                      if name+'.py' in expected)
         checks['executed_archived_skill_modules']=bool(modules) and all(

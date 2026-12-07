@@ -1,0 +1,120 @@
+{
+  "instruction": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack.",
+  "validated": true,
+  "model": "hand-authored",
+  "raw_response": "{\"version\": 1, \"robot_id\": \"g2crsb90d\", \"task_id\": \"centrifuge_cycle\", \"scene_id\": \"0\", \"role_bindings\": {\"operator\": \"right\"}, \"steps\": [{\"id\": \"s01\", \"skill\": \"open_centrifuge_lid\", \"parameters\": {\"object\": \"centrifuge\", \"role\": \"operator\"}}, {\"id\": \"s02\", \"skill\": \"grasp\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"grasp_profile\": \"topdown_box\"}}, {\"id\": \"s03\", \"skill\": \"move_held\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"target\": \"rotor_slot_front\"}}, {\"id\": \"s04\", \"skill\": \"release\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"mode\": \"gentle\"}}, {\"id\": \"s05\", \"skill\": \"close_centrifuge_lid\", \"parameters\": {\"object\": \"centrifuge\", \"role\": \"operator\"}}, {\"id\": \"s06\", \"skill\": \"start_centrifuge\", \"parameters\": {\"object\": \"centrifuge\", \"role\": \"operator\"}}, {\"id\": \"s07\", \"skill\": \"wait_centrifuge\", \"parameters\": {\"object\": \"centrifuge\", \"seconds\": 3.0}}, {\"id\": \"s08\", \"skill\": \"open_centrifuge_lid\", \"parameters\": {\"object\": \"centrifuge\", \"role\": \"operator\"}}, {\"id\": \"s09\", \"skill\": \"grasp\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"grasp_profile\": \"topdown_box\"}}, {\"id\": \"s10\", \"skill\": \"move_held\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"target\": \"rack_slot_front\"}}, {\"id\": \"s11\", \"skill\": \"release\", \"parameters\": {\"object\": \"tube_0\", \"role\": \"operator\", \"mode\": \"gentle\"}}, {\"id\": \"s12\", \"skill\": \"verify_task\", \"parameters\": {}}]}",
+  "plan_sha256": "8c122110bc7549663388fcbb6e5b656448fe03e24ef936684f6e98326a33675b",
+  "receipt": {
+    "source": "install_centrifuge_task.py hand plan"
+  },
+  "plan": {
+    "version": 1,
+    "robot_id": "g2crsb90d",
+    "task_id": "centrifuge_cycle",
+    "scene_id": "0",
+    "role_bindings": {
+      "operator": "right"
+    },
+    "steps": [
+      {
+        "id": "s01",
+        "skill": "open_centrifuge_lid",
+        "parameters": {
+          "object": "centrifuge",
+          "role": "operator"
+        }
+      },
+      {
+        "id": "s02",
+        "skill": "grasp",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "grasp_profile": "topdown_box"
+        }
+      },
+      {
+        "id": "s03",
+        "skill": "move_held",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "target": "rotor_slot_front"
+        }
+      },
+      {
+        "id": "s04",
+        "skill": "release",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "mode": "gentle"
+        }
+      },
+      {
+        "id": "s05",
+        "skill": "close_centrifuge_lid",
+        "parameters": {
+          "object": "centrifuge",
+          "role": "operator"
+        }
+      },
+      {
+        "id": "s06",
+        "skill": "start_centrifuge",
+        "parameters": {
+          "object": "centrifuge",
+          "role": "operator"
+        }
+      },
+      {
+        "id": "s07",
+        "skill": "wait_centrifuge",
+        "parameters": {
+          "object": "centrifuge",
+          "seconds": 3.0
+        }
+      },
+      {
+        "id": "s08",
+        "skill": "open_centrifuge_lid",
+        "parameters": {
+          "object": "centrifuge",
+          "role": "operator"
+        }
+      },
+      {
+        "id": "s09",
+        "skill": "grasp",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "grasp_profile": "topdown_box"
+        }
+      },
+      {
+        "id": "s10",
+        "skill": "move_held",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "target": "rack_slot_front"
+        }
+      },
+      {
+        "id": "s11",
+        "skill": "release",
+        "parameters": {
+          "object": "tube_0",
+          "role": "operator",
+          "mode": "gentle"
+        }
+      },
+      {
+        "id": "s12",
+        "skill": "verify_task",
+        "parameters": {}
+      }
+    ]
+  }
+}

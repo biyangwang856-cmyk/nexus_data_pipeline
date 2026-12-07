@@ -1,0 +1,139 @@
+#usda 1.0
+(
+    defaultPrim = "Asset"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Asset"
+{
+    def Xform "entity" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        float physics:mass = 0.35
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Cube "base" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.2, 0.12, 0.01)
+            double3 xformOp:translate = (0, 0, 0.005)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "post_lf" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.012, 0.012, 0.05499999999999999)
+            double3 xformOp:translate = (-0.09000000000000001, -0.049999999999999996, 0.0325)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "post_lb" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.012, 0.012, 0.05499999999999999)
+            double3 xformOp:translate = (-0.09000000000000001, 0.049999999999999996, 0.0325)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "post_rf" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.012, 0.012, 0.05499999999999999)
+            double3 xformOp:translate = (0.09000000000000001, -0.049999999999999996, 0.0325)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "post_rb" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.012, 0.012, 0.05499999999999999)
+            double3 xformOp:translate = (0.09000000000000001, 0.049999999999999996, 0.0325)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "top_plate" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double size = 1
+            double3 xformOp:scale = (0.2, 0.12, 0.008)
+            double3 xformOp:translate = (0, 0, 0.071)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cylinder "guide_00"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (-0.06, -0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Cylinder "guide_01"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (0, -0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Cylinder "guide_02"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (0.06, -0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Cylinder "guide_10"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (-0.06, 0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Cylinder "guide_11"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (0, 0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Cylinder "guide_12"
+        {
+            double height = 0.03
+            color3f[] primvars:displayColor = [(0.22, 0.23, 0.24)]
+            double radius = 0.018
+            double3 xformOp:translate = (0.06, 0.0225, 0.05499999999999999)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+}
+

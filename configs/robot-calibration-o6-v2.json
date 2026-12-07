@@ -1,0 +1,15 @@
+{
+  "native_urdf": "/workspace/config/robot_cfg/G2/G2_crsB_o6_v2_from_usd.urdf",
+  "host_calibrated_urdf": "/data/by/genie_sim/runtime-collection/config/robot_cfg/G2/G2_crsB_o6_v2_from_usd.urdf",
+  "container_planner_urdf": "/isaac-sim/kit/python/lib/python3.12/site-packages/curobo/content/assets/robot/G2/G2_crsB_o6_v2_from_usd.urdf",
+  "host_curobo_yml": "/data/by/genie_sim/runtime-collection/config/curobo/v2/configs/robot/G2_crsB_o6_v2_dual.yml",
+  "container_curobo_yml": "/isaac-sim/kit/python/lib/python3.12/site-packages/curobo/content/configs/robot/G2_crsB_o6_v2_dual.yml",
+  "actual_tcp_m": 0.152,
+  "actual_fixed_rpy": [
+    0,
+    0,
+    0
+  ],
+  "model_revision": "o6-v2-dorsal-wrist-cam-12deg-0.000mm-fk",
+  "calibrated_urdf_sha256": "b3f797157d11bc016510423de1a2dc3d2527034e45bcb09e302c0c7c1bda649c"
+}

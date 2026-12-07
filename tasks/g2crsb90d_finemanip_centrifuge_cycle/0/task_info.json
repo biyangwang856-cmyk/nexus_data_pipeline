@@ -1,0 +1,83 @@
+{
+  "task_name": "g2crsb90d_finemanip_centrifuge_cycle",
+  "task_description": {
+    "task_name": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack.",
+    "english_task_name": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack.",
+    "init_scene_text": ""
+  },
+  "robot": {
+    "init_arm_pose_noise": {},
+    "init_arm_pose": {
+      "idx21_arm_l_joint1": 0.5285496711730957,
+      "idx61_arm_r_joint1": -0.5272085070610046,
+      "idx05_body_joint5": 8.325083399540745e-06,
+      "idx11_head_joint1": 1.1253914244946372e-08,
+      "idx22_arm_l_joint2": -0.5184015035629272,
+      "idx62_arm_r_joint2": -0.5189545154571533,
+      "idx04_body_joint4": -1.269835024686472e-06,
+      "idx12_head_joint2": -0.0010000045876950026,
+      "idx23_arm_l_joint3": -1.0928157567977905,
+      "idx63_arm_r_joint3": 1.093294382095337,
+      "idx03_body_joint3": -0.2,
+      "idx13_head_joint3": 0.4499989151954651,
+      "idx24_arm_l_joint4": -1.5952738523483276,
+      "idx64_arm_r_joint4": -1.5956721305847168,
+      "idx02_body_joint2": 1.1,
+      "idx25_arm_l_joint5": -1.1466633081436157,
+      "idx65_arm_r_joint5": 1.1463505029678345,
+      "idx01_body_joint1": -0.65,
+      "idx26_arm_l_joint6": 0.3384976387023926,
+      "idx66_arm_r_joint6": 0.3391978144645691,
+      "idx27_arm_l_joint7": -1.1805000305175781,
+      "idx67_arm_r_joint7": 1.1809180974960327,
+      "idx111_chassis_lwheel_front_joint1": -0.19436690211296082,
+      "idx121_chassis_lwheel_rear_joint1": -0.5796009302139282,
+      "idx131_chassis_rwheel_front_joint1": 0.1845511496067047,
+      "idx141_chassis_rwheel_rear_joint1": 0.08812388777732849,
+      "idx112_chassis_lwheel_front_joint2": 0.061990886926651,
+      "idx122_chassis_lwheel_rear_joint2": -0.12175968289375305,
+      "idx132_chassis_rwheel_front_joint2": -0.5866943001747131,
+      "idx142_chassis_rwheel_rear_joint2": -1.2437636852264404,
+      "idx32_gripper_l_outer_joint1": -3.293346040322831e-08,
+      "idx72_gripper_r_outer_joint1": -8.307101779791992e-06,
+      "idx31_gripper_l_inner_joint1": -5.359169108487549e-08,
+      "idx33_gripper_l_left_support_joint": -2.368698986954243e-11,
+      "idx34_gripper_l_inner_joint2": 5.270043776373079e-11,
+      "idx35_gripper_l_outer_joint2": -2.0840693060186766e-10,
+      "idx36_gripper_l_right_support_joint": 6.686879316930572e-08,
+      "idx71_gripper_r_inner_joint1": -8.279918802145403e-06,
+      "idx73_gripper_r_left_support_joint": 8.362612788914703e-06,
+      "idx74_gripper_r_inner_joint2": 8.493959285260644e-06,
+      "idx75_gripper_r_outer_joint2": 8.457369403913617e-06,
+      "idx76_gripper_r_right_support_joint": 8.33883404993685e-06
+    },
+    "robot_cfg": "G2_crsB_90D.json",
+    "robot_id": "G2_crsB_90d",
+    "robot_init_pose": {
+      "position": [
+        -0.690281,
+        -0.000239,
+        0.0
+      ],
+      "quaternion": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "recording_setting": {
+    "camera_list": [
+      "/G2/head_link3/head_front_Camera",
+      "/G2/gripper_l_camera_link/Left_Camera",
+      "/G2/gripper_r_camera_link/Right_Camera"
+    ],
+    "fps": 30,
+    "noised_probability": 0.0
+  },
+  "task_metric": {},
+  "backend": "gpu",
+  "physics_frequency": 120,
+  "enable_deformable": false
+}

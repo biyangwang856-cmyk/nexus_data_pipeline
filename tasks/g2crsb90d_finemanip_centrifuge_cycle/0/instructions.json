@@ -1,0 +1,8 @@
+{
+  "instructions": [
+    {
+      "instruction": "Open the HERMLE Z 32 HK centrifuge lid, load the 50 mL tube into a rotor slot, close the lid and start the run, then open the lid and return the tube to the rack."
+    }
+  ],
+  "subtask_steps": []
+}

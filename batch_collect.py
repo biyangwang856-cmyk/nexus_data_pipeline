@@ -18,6 +18,8 @@ def hashes(robot_id='g2crsb90d',plan_digest=None,slot='primary',task_template=No
     files = [*FILES]
     if task_template == 'weigh_medicine_vial':
         files.extend(('balance_skills.py','xpr_path_planner.py'))
+    if task_template == 'centrifuge_cycle':
+        files.extend(('centrifuge_skills.py',))
     result={f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
     result['execution-profile.json']=hashlib.sha256(json.dumps(execution_profile(slot=slot),sort_keys=True,indent=2).encode()).hexdigest()
     result['insertion-certificate.json']=hashlib.sha256((ROOT/'output/insertion-certificate.json').read_bytes()).hexdigest()

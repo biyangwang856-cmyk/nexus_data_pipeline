@@ -34,6 +34,7 @@ class SkillFailure(RuntimeError):
 
 class SkillExecutor:
     balance = None
+    centrifuge = None
 
     def __init__(self,robot,adapter,spec,ops,folder):
         self.robot,self.adapter,self.spec,self.ops,self.folder=robot,adapter,spec,ops,Path(folder)
@@ -51,6 +52,9 @@ class SkillExecutor:
         if spec['template']=='weigh_medicine_vial':
             from balance_skills import BalanceSkills
             self.balance=BalanceSkills(self)
+        if spec['template']=='centrifuge_cycle':
+            from centrifuge_skills import CentrifugeSkills
+            self.centrifuge=CentrifugeSkills(self)
         environment=spec.get('environment_collision_paths',[])
         if environment:
             robot.add_objs_to_obstacle(environment)
@@ -99,10 +103,17 @@ class SkillExecutor:
 
     def grasp(self,p):
         if self.balance:return self.balance.grasp_vial(p)
+        if self.centrifuge and self.centrifuge.is_o6():return self.centrifuge.grasp_tube_o6(p)
         obj,arm=p['object'],self.arm(p['role']);profile=p['grasp_profile']
         options={'annotated_topdown':{},'release_compatible':{'goal_topdown':True,'goal_lookahead':bool(self.adapter.config.get('shape_grasp_lookahead',False))},'topdown_box':{'axis':2},'pen_barrel':{'offset':[.025,0,0]},'cap_body':{'offset':[-.004,0,0]}}[profile]
         if obj in self.spec.get('grasp_axes', {}):
             options['axis'] = self.spec['grasp_axes'][obj]
+        if self.spec.get('template')=='centrifuge_cycle' and obj=='tube_0':
+            options['offset']=[0.0, 0.0, 0.089]
+            options['custom_pose_options']={
+                'vertical_offsets_m': (0.0, -0.004, 0.004),
+                'yaw_offsets_rad': tuple(float(np.deg2rad(d)) for d in (120.0, -60.0, -45.0)),
+            }
         if 'placement_geometry' in self.spec:
             from task_plugins import load
             attempts = self.__dict__.setdefault('placement_grasp_attempts', {})
@@ -138,10 +149,29 @@ class SkillExecutor:
         if use_calibrated_grasp and exact_scene_id is not None:
             # A measured scene candidate gets the first attempt; retain the native default batch.
             alternatives = [None, *alternatives]
-        if 'support' in self.spec and alternatives:
-            self.try_grasp_candidates(p, options, alternatives)
-        elif not self.ops.pick(self.robot,obj,arm,**options):
-            raise SkillFailure('grasp_unreachable_or_failed',{'object':obj,'profile':profile})
+        rotor_pick_scope = []
+        if self.centrifuge and obj == 'tube_0':
+            try:
+                _contract = self.centrifuge.contract()
+                if _contract.in_rotor(self.ops.pose(self.robot, obj), self.centrifuge.frame(), self.spec):
+                    rotor_pick_scope = self.centrifuge._slot_contact_scope(_contract.ROTOR_TARGET)
+                    options['custom_pose_options'] = {
+                        'vertical_offsets_m': (0.0, 0.004, -0.004),
+                        'yaw_offsets_rad': tuple(float(np.deg2rad(d)) for d in range(-180, 180, 30)),
+                    }
+            except Exception:
+                rotor_pick_scope = []
+        if rotor_pick_scope:
+            self.event('centrifuge_rotor_pick_scope', object=obj, arm=arm, excluded=rotor_pick_scope)
+            self.robot.remove_objs_from_obstacle(rotor_pick_scope)
+        try:
+            if 'support' in self.spec and alternatives:
+                self.try_grasp_candidates(p, options, alternatives)
+            elif not self.ops.pick(self.robot,obj,arm,**options):
+                raise SkillFailure('grasp_unreachable_or_failed',{'object':obj,'profile':profile})
+        finally:
+            if rotor_pick_scope:
+                self.robot.add_objs_to_obstacle(rotor_pick_scope)
         self.holding[p['role']]=obj
         self.facts.discard('released:'+obj)
         if 'placement_geometry' in self.spec:
@@ -391,7 +421,7 @@ class SkillExecutor:
                        position_error_m=float(position[index]), rotation_error_rad=float(angle[index]))
         return bool(len(matches))
 
-    def follow_local_pose(self, params, goal, phase, *, free_space_rotation=False, via=()):
+    def follow_local_pose(self, params, goal, phase, *, free_space_rotation=False, via=(), position_step_m=.0008, position_tol_m=.008, axisymmetric_z=False, rotation_tol_rad=.05):
         obj = params['object']
         arm = self.arm(params['role'])
         measure_pose = (lambda: self.robot.get_ee_pose(arm)) if obj == 'gripper' else (
@@ -408,7 +438,7 @@ class SkillExecutor:
             if distance > .09 or (angle > .25 and not free_space_rotation):
                 raise SkillFailure('local_waypoint_segment_out_of_range', {
                     'phase': phase, 'distance_m': distance, 'angle_rad': angle})
-            segments = max(4, int(np.ceil(distance / .0008)), int(np.ceil(angle / angle_step)))
+            segments = max(4, int(np.ceil(distance / float(position_step_m))), int(np.ceil(angle / angle_step)))
             fractions = np.linspace(0, 1, segments + 1)
             fractions = fractions**2 * (3 - 2*fractions)
             positions = previous[:3, 3] + fractions[:, None] * delta
@@ -426,11 +456,16 @@ class SkillExecutor:
             self.robot.client.run_step(30)
         measured = measure_pose()
         error = float(np.linalg.norm(measured[:3, 3] - goal[:3, 3]))
-        rotation_error = float(Rotation.from_matrix(goal[:3, :3].T @ measured[:3, :3]).magnitude())
+        full_rotation_error = float(Rotation.from_matrix(goal[:3, :3].T @ measured[:3, :3]).magnitude())
+        if axisymmetric_z:
+            rotation_error = float(np.arccos(np.clip(float(goal[:3, 2] @ measured[:3, 2]), -1.0, 1.0)))
+        else:
+            rotation_error = full_rotation_error
         self.ops.note(self.robot, phase, api_success=bool(moved), object=obj, arm=arm,
                       waypoint_count=len(waypoints), target=goal, actual=measured,
-                      position_error_m=error, rotation_error_rad=rotation_error)
-        if not moved or error > .008 or rotation_error > .05:
+                      position_error_m=error, rotation_error_rad=rotation_error,
+                      full_rotation_error_rad=full_rotation_error, axisymmetric_z=bool(axisymmetric_z))
+        if not moved or error > float(position_tol_m) or rotation_error > float(rotation_tol_rad):
             raise SkillFailure('local_waypoint_plan_or_tracking_failed', {
                 'phase': phase, 'planner_accepted': bool(moved), 'position_error_m': error,
                 'rotation_error_rad': rotation_error, 'waypoint_count': len(waypoints)})
@@ -945,6 +980,10 @@ class SkillExecutor:
     def move_held(self,p):
         if self.holding.get(p['role'])!=p['object']:raise SkillFailure('not_held',p)
         if self.balance:return self.balance.move_to_pan(p)
+        if self.spec.get('template')=='centrifuge_cycle':
+            self.centrifuge.move_tube_to_slot(p)
+            self.facts.add('target:'+p['target'])
+            return
         if p['target'].startswith('packing_') and p['target'].endswith('_contact'):
             self.align_packaging(p);return
         geometry={}
@@ -1297,6 +1336,7 @@ class SkillExecutor:
                 check_release(self,p)
         if self.holding.get(p['role'])!=p['object']:raise SkillFailure('not_held',p)
         if self.balance:return self.balance.release_vial(p)
+        if self.centrifuge and self.centrifuge.is_o6():return self.centrifuge.release_tube_o6(p)
         arm=self.arm(p['role'])
         release_override={}
         separation_check=None
@@ -1362,8 +1402,12 @@ class SkillExecutor:
         try:self.ops.release(self.robot,arm,gentle=p['mode']=='gentle',profile=profile,separation_check=separation_check)
         finally:
             if packing:self.robot.client.command_any({'command':'ProjectTrackObjects','paths':{}})
+        if hasattr(self.robot, 'attached_obj_id'):
+            self.robot.attached_obj_id = None
         self.holding.pop(p['role']);self.facts.add('released:'+p['object'])
         self.held_transforms.pop(p['role'],None)
+        if self.spec.get('template')=='centrifuge_cycle':
+            self.centrifuge.withdraw_after_release(p['role'])
 
     def withdraw_seated_cap_hand(self,arm):
         current=self.robot.get_ee_pose(arm)
@@ -1747,6 +1791,18 @@ class SkillExecutor:
 
     def slide_balance_door(self,p):
         return self.balance.slide_balance_door(p)
+
+    def open_centrifuge_lid(self,p):
+        return self.centrifuge.open_centrifuge_lid(p)
+
+    def close_centrifuge_lid(self,p):
+        return self.centrifuge.close_centrifuge_lid(p)
+
+    def start_centrifuge(self,p):
+        return self.centrifuge.start_centrifuge(p)
+
+    def wait_centrifuge(self,p):
+        return self.centrifuge.wait_centrifuge(p)
 
     def execute(self,plan):
         validate_plan(plan,self.spec,self.adapter,held=self.holding,achieved=self.facts)

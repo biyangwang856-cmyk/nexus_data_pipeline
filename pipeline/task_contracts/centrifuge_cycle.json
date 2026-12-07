@@ -1,0 +1,5 @@
+{
+  "task_id": "centrifuge_cycle",
+  "description": "Load a 50 mL tube into a HERMLE Z 32 HK centrifuge, run it and return the tube to the rack",
+  "dynamic": true
+}

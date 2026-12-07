@@ -1,0 +1,150 @@
+{
+  "robot_id": "g2crsb_o6_v2",
+  "adapter_class": "g2_linkerhand_o6_v1",
+  "arms": [
+    "left",
+    "right"
+  ],
+  "scene_task_prefix": "g2crsb_o6_v2_finemanip_",
+  "capabilities": [
+    "bimanual",
+    "friction_grasp",
+    "held_object_motion",
+    "joint_position_velocity_control",
+    "angular_parallel_gripper",
+    "gripper_opening_control",
+    "dexterous_hand_o6",
+    "curobo"
+  ],
+  "validation_status": "o6_v2_dorsal_wrist_cam_12deg_centrifuge_n18_verified",
+  "calibration": "configs/robot-calibration-o6-v2.json",
+  "planner": "curobo_cuda",
+  "tcp": {
+    "frame": "gripper_{side}_center_link",
+    "wrist_offset_m": 0.152,
+    "rotation_rpy_rad": [
+      0,
+      0,
+      0
+    ]
+  },
+  "o6_hand": {
+    "actuated_joints": {
+      "left": [
+        "lh_thumb_cmc_yaw",
+        "lh_thumb_cmc_pitch",
+        "lh_index_mcp_pitch",
+        "lh_middle_mcp_pitch",
+        "lh_ring_mcp_pitch",
+        "lh_pinky_mcp_pitch"
+      ],
+      "right": [
+        "rh_thumb_cmc_yaw",
+        "rh_thumb_cmc_pitch",
+        "rh_index_mcp_pitch",
+        "rh_middle_mcp_pitch",
+        "rh_ring_mcp_pitch",
+        "rh_pinky_mcp_pitch"
+      ]
+    },
+    "named_tcp_offsets_in_center_m": {
+      "left": {
+        "pocket": [
+          0.044,
+          0.0,
+          -0.042
+        ],
+        "palm": [
+          0.032,
+          0.0,
+          -0.04
+        ],
+        "index_tip": [
+          0.0029,
+          -0.0281,
+          0.0286
+        ]
+      },
+      "right": {
+        "pocket": [
+          0.048,
+          0.016,
+          -0.034
+        ],
+        "palm": [
+          0.032,
+          0.0,
+          -0.04
+        ],
+        "index_tip": [
+          0.0029,
+          0.0281,
+          0.0286
+        ]
+      }
+    },
+    "pinch_axis_in_hand": {
+      "right": [
+        -0.4249,
+        0.2668,
+        0.865
+      ],
+      "left": [
+        -0.4249,
+        -0.2668,
+        0.865
+      ]
+    }
+  },
+  "cooperation_workspace": {
+    "center_world_m": [
+      -0.08,
+      0.0,
+      0.98
+    ],
+    "operator_side_offset_m": 0.06
+  },
+  "cameras": {
+    "head": "/G2/head_link3/head_front_Camera",
+    "left_wrist": "/G2/gripper_l_camera_link/Left_Camera",
+    "right_wrist": "/G2/gripper_r_camera_link/Right_Camera"
+  },
+  "data": {
+    "joint_order_source": "native_snapshot.joint_names",
+    "state_units": "rad for revolute joints; m for prismatic joints",
+    "actions": "actual resolved native joint position, velocity and effort targets; sparse commands retained separately",
+    "fixed_dimension": false
+  },
+  "second_robot_execution_verified": false,
+  "gripper": {
+    "type": "linkerhand_o6",
+    "units": "rad",
+    "actuator_groups": {
+      "left": [
+        "lh_thumb_cmc_yaw",
+        "lh_thumb_cmc_pitch",
+        "lh_index_mcp_pitch",
+        "lh_middle_mcp_pitch",
+        "lh_ring_mcp_pitch",
+        "lh_pinky_mcp_pitch"
+      ],
+      "right": [
+        "rh_thumb_cmc_yaw",
+        "rh_thumb_cmc_pitch",
+        "rh_index_mcp_pitch",
+        "rh_middle_mcp_pitch",
+        "rh_ring_mcp_pitch",
+        "rh_pinky_mcp_pitch"
+      ]
+    },
+    "limits_source": "native_physics_snapshot",
+    "opening_target_source": "native_robot_configuration",
+    "release_profile": {
+      "speed_rad_s": 0.4,
+      "stiffness": 18.0,
+      "damping": 0.4,
+      "max_effort_Nm": 2.55,
+      "validation_status": "o6_verified"
+    }
+  }
+}
